@@ -15,7 +15,7 @@ import {
   WidthType,
 } from "docx";
 
-const CODE_SHA = "0f875f2c3f9a302f6d3637e44fe89b51b0093277";
+const CODE_SHA = "bd23e22e95434b21e1b766c05404b16823973039";
 const BORDER_COLOR = "CBD5E1";
 const PRIMARY_HEX = "1E3A5F";
 const ACCENT_BG = "EFF6FF";
@@ -89,77 +89,35 @@ const fixTable = new Table({
     new TableRow({
       tableHeader: true,
       children: [
-        cell("Lỗi Dot R1", { bold: true, shade: ACCENT_BG, color: PRIMARY_HEX, widthPct: 18 }),
-        cell("Khắc phục (chỉ frontend admin/)", { bold: true, shade: ACCENT_BG, color: PRIMARY_HEX, widthPct: 48 }),
+        cell("Lỗi Dot R2", { bold: true, shade: ACCENT_BG, color: PRIMARY_HEX, widthPct: 20 }),
+        cell("Khắc phục (chỉ frontend admin/)", { bold: true, shade: ACCENT_BG, color: PRIMARY_HEX, widthPct: 46 }),
         cell("Xác minh", { bold: true, shade: ACCENT_BG, color: PRIMARY_HEX, widthPct: 24 }),
         cell("KQ", { bold: true, shade: ACCENT_BG, color: PRIMARY_HEX, widthPct: 10 }),
       ],
     }),
     new TableRow({
       children: [
-        cell("P0-1: Form tạo thiệp mất dữ liệu trước đọc input", { bold: true }),
-        cell("Chụp toàn bộ payload trước render(), quản lý qua state.createForm, giữ nguyên giá trị khi API lỗi và khóa submit lặp."),
-        cell("Chrome E2E tạo thiệp thật ui-create-77f0c1 qua modal UI."),
+        cell("P0-1: await file.text() & hash mẫu ghi state không kiểm context", { bold: true }),
+        cell("Thêm readCsvFileGuarded(): đọc file.text() và hash vào biến cục bộ, kiểm lại (sessionGen, weddingId, tab) sau mọi await trước khi ghi state."),
+        cell("Unit test deferred file.text() + đổi A->B & logout/login -> trả null, không lộ CSV sang B."),
         cell("PASS", { bold: true, color: PASS_HEX }),
       ],
     }),
     new TableRow({
       children: [
-        cell("P0-2: Rò rỉ CSV / strategy / page khi đổi A -> B", { bold: true }),
-        cell("Reset toàn bộ state theo weddingId khi đổi thiệp; ràng buộc preview+commit theo (weddingId, csv, strategy), đổi dữ liệu bắt xem trước lại."),
-        cell("Unit test + Chrome E2E đổi A -> B xóa trắng CSV & khóa nút Commit khi sửa."),
+        cell("P0-2: hash trước commitCsv & multi-chunk previewDeliveries dùng token mới", { bold: true }),
+        cell("apiRequest chặn trước fetch theo expectedSessionGen; executeCsvCommitGuarded kiểm trước & sau hash; listAllActiveInviteIds/previewDeliveries kiểm trước mỗi lô 50 và dừng ngay khi đổi ngữ cảnh."),
+        cell("Unit test deferred hash + relogin (0 fetch) & 120-invite multi-chunk dừng sau đúng lô 1."),
         cell("PASS", { bold: true, color: PASS_HEX }),
       ],
     }),
     new TableRow({
       children: [
-        cell("P0-3: Response đến muộn / stale 401 / logout lỗi mạng", { bold: true }),
-        cell("Thêm sessionGeneration đơn điệu + AbortController + requestGeneration; bỏ qua 401 cũ của phiên trước; logout xóa token ngay lập tức dù offline."),
-        cell("Unit test stale 401 không xóa phiên mới & logout khi offline vẫn sạch."),
+        cell("P1: buildGoogleMapsUrl nhận mọi http(s) & fallback search", { bold: true }),
+        cell("Thêm isValidGoogleMapsUrl() chỉ chấp nhận hostname Google Maps chính chủ; fallback chuẩn https://www.google.com/maps/dir/?api=1&destination=... (không API key/nhúng)."),
+        cell("Unit test reject evil.example + Chrome E2E Desktop & Mobile (0 tràn ngang)."),
         cell("PASS", { bold: true, color: PASS_HEX }),
       ],
-    }),
-    new TableRow({
-      children: [
-        cell("P1: KPI cap 15 / lỗi=0, bulk share >50, Maps URL", { bold: true }),
-        cell("KPI tổng hợp đủ mọi thiệp (không cắt 15), báo 'Không xác định' khi lỗi tải; bulk share duyệt đủ mọi trang (>50) chia lô 50; thêm nút Chỉ đường Google Maps URL ngoài."),
-        cell("Unit test 16 thiệp (OK & lỗi API), 55 khách (50+5), Maps URL & Chrome E2E."),
-        cell("PASS", { bold: true, color: PASS_HEX }),
-      ],
-    }),
-    new TableRow({
-      children: [
-        cell("Quản lý tài khoản & User riêng cho Hoàng", { bold: true }),
-        cell("Thêm màn Quản lý tài khoản (chỉ studio_admin), gọi /admin/auth/users, mặc định quyền tối thiểu couple_viewer + checkbox xác nhận. Tạo hoang-preview@example.invalid lưu trong .env.preview.local."),
-        cell("Chrome E2E chụp 08-admin-users-desktop.png + đăng nhập/xuất tài khoản Hoàng."),
-        cell("PASS", { bold: true, color: PASS_HEX }),
-      ],
-    }),
-  ],
-});
-
-const concTable = new Table({
-  width: { size: 100, type: WidthType.PERCENTAGE },
-  rows: [
-    new TableRow({
-      tableHeader: true,
-      children: [
-        cell("Thiệp hoạt động", { bold: true, shade: ACCENT_BG, color: PRIMARY_HEX, widthPct: 18 }),
-        cell("Concurrency", { bold: true, shade: ACCENT_BG, color: PRIMARY_HEX, widthPct: 14 }),
-        cell("Requests", { bold: true, shade: ACCENT_BG, color: PRIMARY_HEX, widthPct: 14 }),
-        cell("2xx / 429 / 5xx", { bold: true, shade: ACCENT_BG, color: PRIMARY_HEX, widthPct: 20 }),
-        cell("p50 / p95 / max", { bold: true, shade: ACCENT_BG, color: PRIMARY_HEX, widthPct: 24 }),
-        cell("KQ", { bold: true, shade: ACCENT_BG, color: PRIMARY_HEX, widthPct: 10 }),
-      ],
-    }),
-    new TableRow({
-      children: [cell("10 thiệp"), cell("3"), cell("30"), cell("30 / 0 / 0"), cell("312 / 598 / 756 ms"), cell("PASS", { bold: true, color: PASS_HEX })],
-    }),
-    new TableRow({
-      children: [cell("10 thiệp"), cell("5"), cell("30"), cell("30 / 0 / 0"), cell("324 / 437 / 473 ms"), cell("PASS", { bold: true, color: PASS_HEX })],
-    }),
-    new TableRow({
-      children: [cell("10 thiệp"), cell("10"), cell("30"), cell("30 / 0 / 0"), cell("311 / 545 / 629 ms"), cell("PASS", { bold: true, color: PASS_HEX })],
     }),
   ],
 });
@@ -174,7 +132,7 @@ const doc = new Document({
           spacing: { after: 50 },
           children: [
             new TextRun({
-              text: "BÁO CÁO NGHIỆM THU WEDDING ADMIN V1 — VÒNG 2 (FIX REVIEW R1)",
+              text: "BÁO CÁO NGHIỆM THU WEDDING ADMIN V1 — VÒNG 3 (FIX REVIEW R2)",
               bold: true,
               size: 27,
               color: PRIMARY_HEX,
@@ -187,26 +145,22 @@ const doc = new Document({
           color: "475569",
         }),
         p(
-          "Khắc phục toàn bộ 3 lỗi P0, 1 lỗi P1 và bổ sung màn Quản lý tài khoản cho studio_admin cùng tài khoản thử nghiệm riêng cho Hoàng. Core C5, API /api/v1, CORS allowlist, hạn 15 ngày và Cron */15 giữ nguyên tuyệt đối; chưa merge main, chưa bật gửi thật, chưa mua dịch vụ.",
+          "Khắc phục trọn vẹn 2 lỗi P0 (đổi ngữ cảnh giữa await file.text() / sha256ShortHex / nhiều lô previewDeliveries) và 1 lỗi P1 (Google Maps directions URL + xác thực hostname Google Maps) chỉ trên frontend admin/. Core C5 giữ nguyên hoàn toàn; chưa merge main, chưa bật gửi thật, chưa mua dịch vụ hay tiếp xúc dữ liệu khách thật.",
         ),
 
-        h1("1. Thông Tin Bàn Giao & Cách Đăng Nhập An Toàn"),
+        h1("1. Thông Tin Bàn Giao"),
         bullet("Repository chính duy nhất: ", "https://github.com/hoangtunf2/thiep.git | Nhánh: feat/admin-v1"),
-        bullet("Commit mã nguồn, test & ảnh vòng 2: ", CODE_SHA),
-        bullet("Link Web Admin Preview: ", "https://wedding-admin-preview.wedding-core.workers.dev (Version ebd91ef7, chỉ có env.ASSETS, 0 D1, 0 secret, run_worker_first=true)"),
-        bullet("Tài khoản thử riêng cho Hoàng: ", "hoang-preview@example.invalid (role studio_admin), lưu cục bộ duy nhất trong file đã gitignore .env.preview.local (PREVIEW_HOANG_EMAIL / PREVIEW_HOANG_PASSWORD) — không commit/gửi mật khẩu ra repo/log/chat."),
+        bullet("Commit mã nguồn, test & ảnh vòng 3: ", CODE_SHA),
+        bullet("Link Web Admin Preview: ", "https://wedding-admin-preview.wedding-core.workers.dev (Version 0d87156f, chỉ có env.ASSETS, 0 D1, 0 secret, run_worker_first=true)"),
+        bullet("Tài khoản thử nghiệm: ", "hoang-preview@example.invalid & studio-tenant-b@example.invalid lưu cục bộ trong .env.preview.local (đã gitignore, không commit/in mật khẩu)."),
 
-        h1("2. Bảng Đối Chiếu Khắc Phục Review Vòng 1"),
+        h1("2. Bảng Đối Chiếu Khắc Phục Review Vòng 2"),
         fixTable,
 
-        h1("3. Kết Quả Test Tự Động, Chrome E2E & Đo Tải Tăng Concurrency"),
-        bullet("Build & Regression: ", "admin typecheck PASS, admin unit test 6/6 PASS, admin vite build PASS (19.64 kB gzip); Core typecheck PASS & 21/21 suites (76/76 tests) PASS."),
-        bullet("Chrome E2E thực tế: ", "0 lỗi console, 0 lỗi CSP, 0 exception, localStorage=0, sessionStorage=0; đã lưu 8 ảnh màn hình tại docs/screenshots/01..08-*.png."),
-        concTable,
-        p(
-          "Ghi chú trung thực: Bảng trên đo tải tăng concurrency có kiểm soát (c=3/5/10, 30 req/mức) trên 10 thiệp đang hoạt động trong giới hạn Free Tier, giữ nguyên rate limit; chưa chạy stress test tải lớn production.",
-          { italic: true, color: "334155" },
-        ),
+        h1("3. Kết Quả Kiểm Thử Tuần Tự"),
+        bullet("Admin V1: ", "npm run typecheck PASS | npm test PASS (9/9 — đủ 6 test R1 + 3 test R2 mới) | npm run build PASS (index-CMyJ6bEm.js, 20.31 kB gzip)."),
+        bullet("Chrome E2E thực tế (Desktop 1440x900 & Mobile 390x844): ", "Tạo thiệp qua modal UI (ui-r3-02716d), xác minh link Google Maps dir/?api=1&destination=... cả Desktop & Mobile (0 tràn ngang), đổi A->B xóa sạch CSV, màn Quản lý tài khoản, đăng nhập/xuất tài khoản Hoàng, 0 lỗi console/CSP, localStorage=0, sessionStorage=0."),
+        bullet("Hồi quy Core C5: ", "npm run typecheck PASS | npm test PASS (21/21 suites, 76/76 tests)."),
       ],
     },
   ],
@@ -216,4 +170,4 @@ const outPath = path.resolve(import.meta.dirname, "../docs/HANDOFF_DOT_ADMIN_V1.
 fs.mkdirSync(path.dirname(outPath), { recursive: true });
 const buffer = await Packer.toBuffer(doc);
 fs.writeFileSync(outPath, buffer);
-console.log(`Generated Round 2 Admin V1 Word report: ${outPath} (${buffer.byteLength} bytes)`);
+console.log(`Generated Round 3 Admin V1 Word report: ${outPath} (${buffer.byteLength} bytes)`);

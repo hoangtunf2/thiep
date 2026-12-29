@@ -1,49 +1,32 @@
-# Báo Cáo Nghiệm Thu Wedding Admin V1 — Vòng 2 (Khắc Phục Review R1 Của Dot)
+# Báo Cáo Nghiệm Thu Wedding Admin V1 — Vòng 3 (Đóng Review R2 Của Dot)
 
 - **Ngày bàn giao:** 29/12/2026
 - **Repository chính duy nhất:** `https://github.com/hoangtunf2/thiep.git` (repo cũ `Hoang1632/thi-p` khóa push)
-- **Nhánh:** `feat/admin-v1` (Core C5 giữ nguyên hoàn toàn — không sửa backend, không đổi CORS, không đổi 15 ngày, không đổi Cron, chưa merge `main`, chưa bật gửi thật, chưa mua dịch vụ)
-- **Commit sửa lỗi vòng 2 (mã nguồn, test & ảnh):** `0f875f2c3f9a302f6d3637e44fe89b51b0093277` (`0f875f2`)
-- **Link Web Admin Preview:** `https://wedding-admin-preview.wedding-core.workers.dev` (Worker static `wedding-admin-preview`, Version `ebd91ef7-e8dc-4145-9aa0-d5e3f8e4bd7d`, chỉ có `env.ASSETS`, `run_worker_first: true`)
-- **Link Core API Preview:** `https://wedding-core-preview.wedding-core.workers.dev`
+- **Nhánh:** `feat/admin-v1` (Core C5 giữ nguyên hoàn toàn — không sửa backend, không merge `main`, không bật gửi thật, không mua dịch vụ, không tiếp xúc dữ liệu khách thật)
+- **Commit sửa lỗi vòng 3 (mã nguồn, test & ảnh):** `bd23e22e95434b21e1b766c05404b16823973039` (`bd23e22`)
+- **Link Web Admin Preview:** `https://wedding-admin-preview.wedding-core.workers.dev` (Worker static `wedding-admin-preview`, Version `0d87156f-0fdc-447c-aed8-840d74dfab22`, chỉ có `env.ASSETS`, `run_worker_first: true`)
 
 ---
 
-## 1. Bảng Đối Chiếu Khắc Phục Từng Lỗi Review Vòng 1 Của Dot
+## 1. Bảng Đối Chiếu Khắc Phục Review Vòng 2 Của Dot
 
-| Hạng mục Dot R1 | Nguyên nhân gốc | Cách khắc phục (chỉ frontend `admin/`) | Kiểm chứng thực tế | Trạng thái |
-|---|---|---|---|---|
-| **P0-1: Nút tạo thiệp gọi `render()` trước khi đọc input làm mất dữ liệu** | `create-wedding-form` đặt `state.createLoading = true; render()` trước khi đọc `cw-title/slug/bride/groom`. | Quản lý form qua `state.createForm`, **chụp toàn bộ payload trước `render()`**, giữ nguyên dữ liệu đã nhập khi API báo lỗi và khóa submit lặp (`if (state.createLoading) return`). | Chrome E2E thật tạo thiệp `ui-create-77f0c1` qua modal UI (tiêu đề, slug, cô dâu, chú rể, hai họ) thành công & mở thẳng trang chi tiết. | **PASS** |
-| **P0-2: CSV / idempotency / strategy / page & trạng thái tab rò rỉ khi đổi thiệp A → B** | `openWeddingDetail()` không reset đủ state theo `weddingId`, và `csvPreview`/`csvCommit` không ràng buộc `(weddingId, csvText, strategy)`. | Thêm `resetWeddingScopedState()` khi đổi thiệp (xóa sạch `csvText`, `csvIdempotencyKey`, `csvDuplicateStrategy`, `csvPreview`, `csvCommit`, `guestsPage/rsvpsPage/wishesPage`, `deliveryPreviews/Jobs`). Ràng buộc `buildCsvPreviewBindingKey(weddingId, csvText, strategy)` — mọi sửa đổi CSV hoặc đổi chiến lược đều vô hiệu preview và khóa nút Commit cho tới khi xem trước lại. | Unit test + Chrome E2E: đổi A → B xóa trắng textarea CSV, sửa CSV khóa ngay nút Commit bắt xem trước lại. | **PASS** |
-| **P0-3: Không chặn response đến muộn (race A ↔ B, stale 401 xóa phiên mới, logout lỗi mạng)** | Thiếu `sessionGeneration`, `requestGeneration` và `AbortController`; `logout()` chờ API trước khi xóa token. | Thêm `sessionGeneration` đơn điệu trong `InMemorySessionStore` (`admin/src/api.ts`) + `AbortController` & `detailReqGen/tabReqGen/dashboardReqGen` trong `admin/src/main.ts`. `notifyUnauthorized(reqGen)` bỏ qua `401` cũ nếu `reqGen !== currentGen`. `logout()` xóa token & hủy mọi request in-flight **ngay lập tức** trước khi gọi `POST /logout` (vẫn sạch state dù mạng lỗi). | Unit test: `401` cũ từ phiên #1 không xóa phiên #2; `logout()` khi offline vẫn xóa sạch `sessionStore` và tăng generation. | **PASS** |
-| **P1: KPI giới hạn 15 thiệp & tính lỗi = 0; chia sẻ hàng loạt giới hạn 50 khách; nút chỉ đường Google Maps** | KPI chỉ cắt 15 thiệp và `catch => {g:0, r:0}`; chia sẻ hàng loạt chỉ lấy trang 1 (≤50); thiếu nút chỉ đường. | `aggregateDashboardMetrics` (`admin/src/app-helpers.ts`) tổng hợp đủ mọi thiệp chưa purge theo từng lô 5, hiển thị phạm vi thật (`X/Y thiệp`) và nếu lỗi tải bất kỳ thiệp nào sẽ báo `"Không xác định"` (không cộng `0` giả). `listAllActiveInviteIds()` + `previewDeliveries()` duyệt đủ mọi trang khách mời và chia lô 50 (`51+` khách không bị cắt). Thêm nút **"Chỉ đường (Google Maps)"** (`buildGoogleMapsUrl`, mở URL ngoài `target="_blank" rel="noopener noreferrer"`, không nhúng bản đồ/API key). | Unit test **16 thiệp** (cả thành công & 1 thiệp lỗi → `status="error"`, `totalGuests=null`), test **55 khách** (2 trang → 55 preview theo lô `50+5`), test Google Maps URL & Chrome E2E. | **PASS** |
-| **Mục 3: Màn Quản lý tài khoản cho `studio_admin` & Tài khoản riêng cho Hoàng** | Chưa có UI tạo tài khoản studio; chưa có tài khoản thử riêng cho Hoàng. | Thêm màn **Quản lý tài khoản** (chỉ hiện với `studio_admin`), gọi `POST /api/v1/admin/auth/users` sẵn có, mặc định quyền tối thiểu `couple_viewer`, bắt buộc tick xác nhận trước khi tạo, không tự đăng ký công khai, không mở lại bootstrap. Tạo tài khoản thử riêng cho Hoàng (`hoang-preview@example.invalid`) lưu cục bộ duy nhất trong `.env.preview.local` (đã gitignore). | Chrome E2E xác minh màn Quản lý tài khoản (`08-admin-users-desktop.png`), đăng xuất & đăng nhập thành công bằng tài khoản Hoàng (`0` lỗi console, `localStorage=0`). | **PASS** |
+| Lỗi Dot R2 | Cách khắc phục (chỉ frontend `admin/`) | Kiểm chứng trực tiếp | Trạng thái |
+|---|---|---|---|
+| **P0-1: `await file.text()` & `btn-fill-sample-csv` hash ghi thẳng `state.csvText` không kiểm tra đổi thiệp/phiên** | Tách helper `readCsvFileGuarded()` (`admin/src/app-helpers.ts`): capture `(reqSessionGen, targetWid, targetTab)` trước `await`, đọc `file.text()` và hash `sha256ShortHex` vào biến cục bộ, kiểm tra lại context sau **mọi `await`** trước khi ghi state. | Unit test deferred `file.text()` + đổi A → B và logout/login (cùng quyền): trả `null`, không hash, không ghi đè state B. | **PASS** |
+| **P0-2: `await sha256ShortHex` trước `commitCsv`/`previewCsv` và nhiều lô `listAllActiveInviteIds`/`previewDeliveries` có thể dùng token phiên mới** | (1) `apiRequest` (`admin/src/api.ts`) nhận `expectedSessionGen` và chặn ngay trước `fetch` (ném `ABORTED`) nếu phiên đã đổi. (2) `executeCsvCommitGuarded()` kiểm tra context **trước và sau hash**, trước và sau `commitCsv`. (3) Vòng lặp nhiều trang `listAllActiveInviteIds()` và nhiều lô 50 `previewDeliveries()` kiểm tra `expectedSessionGen` + `shouldAbort()` trước **mỗi lô** và dừng ngay khi đổi ngữ cảnh. | Unit test deferred hash + logout/login (cùng quyền): `0` lệnh `fetch`, không gọi `commitCsv`. Unit test 120 invite (3 lô 50+50+20) đổi phiên sau lô 1: dừng ngay sau đúng `1` lệnh `fetch`, lô 2/3 không chạy. | **PASS** |
+| **P1: `buildGoogleMapsUrl` nhận mọi URL `http(s)` và fallback dùng `/maps/search` thay vì directions** | Thêm `isValidGoogleMapsUrl()` chỉ cho phép hostname chính chủ Google Maps (`maps.google.com`, `www.google.com/maps*`, `google.com/maps*`, `maps.app.goo.gl`, `goo.gl/maps*`); từ chối URL ngoài (như `https://evil.example/...`) và fallback sang chuẩn chỉ đường `https://www.google.com/maps/dir/?api=1&destination=...` (không API key, không nhúng bản đồ). | Unit test + Chrome E2E Desktop & Mobile (390×844): xác nhận link `maps/dir/?api=1&destination=...`, `target="_blank"`, không tràn ngang mobile. | **PASS** |
 
 ---
 
-## 2. Cách Đăng Nhập Tài Khoản Thử Nghiệm An Toàn Cho Hoàng
+## 2. Kết Quả Kiểm Thử Tuần Tự (Đủ Điều Kiện Đóng Vòng)
 
-- Mở: `https://wedding-admin-preview.wedding-core.workers.dev`
-- Lấy thông tin đăng nhập cục bộ từ file đã gitignore **`.env.preview.local`** trên máy Hoàng (các khóa `PREVIEW_HOANG_EMAIL` / `PREVIEW_HOANG_PASSWORD`, ngoài ra vẫn có `PREVIEW_ADMIN_A_*` và `PREVIEW_ADMIN_B_*` để test cách ly 2 studio).
-- **Không commit `.env.preview.local` lên GitHub và không gửi mật khẩu/token vào chat/log.** Bearer token chỉ nằm trong RAM trình duyệt; đóng tab hoặc tải lại trang sẽ tự xóa phiên.
-
----
-
-## 3. Kết Quả Kiểm Thử Tuần Tự & Đo Tải Tăng Concurrency Có Kiểm Soát
-
-### A. Unit Test, Typecheck, Build & Hồi Quy Core
-- `admin/`: `npm run typecheck` **PASS**, `npm test` **PASS (6/6)**, `npm run build` **PASS** (`19.64 kB gzip`).
-- `core`: `npm run typecheck` **PASS**, `npm test` **PASS (21/21 suites, 76/76 tests)**.
-
-### B. Chrome Headless E2E (8 Ảnh Màn Hình Tại `docs/screenshots/`)
-- `01-login-desktop.png`, `02-login-mobile.png`, `03-dashboard-desktop.png`, `04-detail-info-desktop.png`, `05-detail-expiry-desktop.png`, `06-detail-import-desktop.png`, `07-detail-responses-desktop.png`, **`08-admin-users-desktop.png`** (mới).
-- **0 lỗi console, 0 lỗi CSP, 0 exception, `localStorage=0`, `sessionStorage=0`**.
-
-### C. Đo Tải Tăng Concurrency Có Kiểm Soát Trên 10 Thiệp Hoạt Động (`scripts/admin-v1-concurrency-load.mjs`)
-Giữ nguyên rate limit, chạy 30 request/mức trên 10 thiệp đang hoạt động qua CORS origin thật (báo cáo trung thực: đây là bài đo concurrency tăng có kiểm soát `c=3/5/10` trong giới hạn Free Tier, chưa phải stress test production tải lớn):
-
-| Số thiệp hoạt động | Concurrency | Tổng Request | 2xx | HTTP 429 | HTTP 5xx | Latency p50 | Latency p95 | Max |
-|---|---|---|---|---|---|---|---|---|
-| 10 thiệp | **3** | 30 | 30 | 0 | 0 | 312 ms | 598 ms | 756 ms |
-| 10 thiệp | **5** | 30 | 30 | 0 | 0 | 324 ms | 437 ms | 473 ms |
-| 10 thiệp | **10** | 30 | 30 | 0 | 0 | 311 ms | 545 ms | 629 ms |
+- **`admin/`:**
+  - `npm run typecheck`: **PASS** (0 lỗi)
+  - `npm test`: **PASS — 9/9 tests** (giữ nguyên toàn bộ 6 test R1 + 3 test R2 mới: deferred `file.text()` + đổi A→B & relogin, deferred hash + relogin chặn `commitCsv`, multi-chunk 120-invite `previewDeliveries` dừng trước lô 2, cùng mở rộng test Google Maps directions + reject evil host)
+  - `npm run build`: **PASS** (`index-CMyJ6bEm.js` — `20.31 kB gzip`)
+- **Chrome Headless E2E (Desktop 1440×900 & Mobile 390×844 trên live `wedding-admin-preview`):**
+  - Tạo thiệp thật qua modal UI (`ui-r3-02716d`), Google Maps directions URL đạt cả Desktop & Mobile (0 tràn ngang), đổi A → B xóa sạch CSV & sửa CSV bắt xem trước lại, màn Quản lý tài khoản (`couple_viewer` mặc định + checkbox xác nhận), đăng nhập/đăng xuất tài khoản thử Hoàng (`hoang-preview@example.invalid`), **0 lỗi console, 0 exception, `localStorage=0`, `sessionStorage=0`**.
+- **Hồi quy Core:**
+  - `npm run typecheck`: **PASS**
+  - `npm test`: **PASS — 21/21 suites, 76/76 tests** (Core C5 không thay đổi).
+- **Bảo mật & Bí mật:** Không commit `.env.preview.local`, không ghi mật khẩu/token vào repo/log/chat; ghi nhận yêu cầu rà bí mật/CI secret scan giữ ở tài liệu bảo mật riêng cho bước kế tiếp.
