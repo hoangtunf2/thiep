@@ -132,7 +132,7 @@ export function createAdminWeddingRoutes() {
       actorId: admin.id,
       weddingId,
       eventType: "wedding.created",
-      metadata: { slug: parsed.data.slug },
+      metadata: { status: "draft" },
     });
 
     return c.json(
@@ -252,10 +252,23 @@ export function createAdminWeddingRoutes() {
         410,
       );
     }
+
+    const isArchiveOnlyPatch =
+      parsed.data.status === "archived" &&
+      parsed.data.title === undefined &&
+      parsed.data.brideName === undefined &&
+      parsed.data.groomName === undefined &&
+      parsed.data.timezone === undefined &&
+      parsed.data.templateId === undefined &&
+      parsed.data.templateVersion === undefined &&
+      parsed.data.theme === undefined &&
+      parsed.data.draftContent === undefined &&
+      parsed.data.retentionDays === undefined;
+
     if (
       existing.expires_at !== null &&
       Date.parse(existing.expires_at) <= Date.now() &&
-      parsed.data.status !== "archived"
+      !isArchiveOnlyPatch
     ) {
       return c.json(
         { error: "WEDDING_EXPIRED", message: "Expired wedding cannot be edited or reopened" },
@@ -271,12 +284,16 @@ export function createAdminWeddingRoutes() {
       : safeParseJsonObject(existing.draft_content_json);
 
     const nowIso = new Date().toISOString();
+    const expiryGuardSql = isArchiveOnlyPatch
+      ? ""
+      : " AND (expires_at IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', expires_at) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))";
+
     const updateRes = await c.env.DB.prepare(
       `UPDATE weddings
        SET title = ?, bride_name = ?, groom_name = ?, timezone = ?,
            template_id = ?, template_version = ?, theme_json = ?,
            draft_content_json = ?, retention_days = ?, status = ?, updated_at = ?
-       WHERE id = ? AND purged_at IS NULL`,
+       WHERE id = ? AND purged_at IS NULL${expiryGuardSql}`,
     )
       .bind(
         parsed.data.title !== undefined ? sanitizePlainText(parsed.data.title) : existing.title,
@@ -299,8 +316,17 @@ export function createAdminWeddingRoutes() {
       .run();
 
     if ((updateRes.meta.changes ?? 0) === 0) {
+      const latest = await c.env.DB.prepare("SELECT purged_at FROM weddings WHERE id = ?")
+        .bind(weddingId)
+        .first<{ purged_at: string | null }>();
+      if (!latest || latest.purged_at !== null) {
+        return c.json(
+          { error: "WEDDING_PURGED", message: "Purged wedding is terminal and cannot be modified or reopened" },
+          410,
+        );
+      }
       return c.json(
-        { error: "WEDDING_PURGED", message: "Purged wedding is terminal and cannot be modified or reopened" },
+        { error: "WEDDING_EXPIRED", message: "Expired wedding cannot be edited or reopened" },
         410,
       );
     }
@@ -371,7 +397,12 @@ export function createAdminWeddingRoutes() {
          SET side = ?, title = ?, local_datetime = ?, timezone = ?,
              venue = ?, address = ?, maps_url = ?, lunar_date_display = ?, sort_order = ?
          WHERE id = ? AND wedding_id = ?
-           AND EXISTS (SELECT 1 FROM weddings WHERE id = ? AND purged_at IS NULL)`,
+           AND EXISTS (
+             SELECT 1 FROM weddings
+             WHERE id = ?
+               AND purged_at IS NULL
+               AND (expires_at IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', expires_at) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+           )`,
       )
         .bind(
           parsed.data.side,
@@ -395,7 +426,12 @@ export function createAdminWeddingRoutes() {
           venue, address, maps_url, lunar_date_display, sort_order
         )
         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-        WHERE EXISTS (SELECT 1 FROM weddings WHERE id = ? AND purged_at IS NULL)`,
+        WHERE EXISTS (
+          SELECT 1 FROM weddings
+          WHERE id = ?
+            AND purged_at IS NULL
+            AND (expires_at IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', expires_at) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        )`,
       )
         .bind(
           eventId,
@@ -416,7 +452,13 @@ export function createAdminWeddingRoutes() {
     }
 
     if ((writeRes.meta.changes ?? 0) === 0) {
-      return c.json({ error: "WEDDING_PURGED", message: "Purged wedding cannot be modified" }, 410);
+      const latest = await c.env.DB.prepare("SELECT purged_at FROM weddings WHERE id = ?")
+        .bind(weddingId)
+        .first<{ purged_at: string | null }>();
+      if (!latest || latest.purged_at !== null) {
+        return c.json({ error: "WEDDING_PURGED", message: "Purged wedding cannot be modified" }, 410);
+      }
+      return c.json({ error: "WEDDING_EXPIRED", message: "Expired wedding cannot be modified" }, 410);
     }
 
     const saved = await c.env.DB.prepare(
@@ -467,7 +509,12 @@ export function createAdminWeddingRoutes() {
     const mediaWrite = await c.env.DB.prepare(
       `INSERT INTO media_assets (id, wedding_id, object_key, url, width, height, alt, sort_order, visibility)
        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
-       WHERE EXISTS (SELECT 1 FROM weddings WHERE id = ? AND purged_at IS NULL)
+       WHERE EXISTS (
+         SELECT 1 FROM weddings
+         WHERE id = ?
+           AND purged_at IS NULL
+           AND (expires_at IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', expires_at) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+       )
        ON CONFLICT(wedding_id, object_key) DO UPDATE SET
          url = excluded.url, width = excluded.width, height = excluded.height,
          alt = excluded.alt, sort_order = excluded.sort_order, visibility = excluded.visibility`,
@@ -487,7 +534,13 @@ export function createAdminWeddingRoutes() {
       .run();
 
     if ((mediaWrite.meta.changes ?? 0) === 0) {
-      return c.json({ error: "WEDDING_PURGED", message: "Purged wedding cannot be modified" }, 410);
+      const latest = await c.env.DB.prepare("SELECT purged_at FROM weddings WHERE id = ?")
+        .bind(weddingId)
+        .first<{ purged_at: string | null }>();
+      if (!latest || latest.purged_at !== null) {
+        return c.json({ error: "WEDDING_PURGED", message: "Purged wedding cannot be modified" }, 410);
+      }
+      return c.json({ error: "WEDDING_EXPIRED", message: "Expired wedding cannot be modified" }, 410);
     }
 
     const saved = await c.env.DB.prepare(

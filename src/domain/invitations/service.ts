@@ -109,11 +109,13 @@ export async function resolveActiveInvitationContext(
 /**
  * Build Public Invitation DTO (strictly read-only — does NOT mutate last_opened_at).
  * Reads RSVPs stably by (wedding_id, guest_id) so token rotation preserves guest responses.
+ * Performs a final fail-closed SQL live-UTC re-verification AFTER reading RSVPs so an in-flight
+ * request that crosses the wedding/token deadline or gets revoked never discloses PII.
  */
 export async function buildPublicInvitationDto(
   db: D1Database,
   ctx: ResolvedActiveInvite,
-): Promise<PublicInvitationDto> {
+): Promise<PublicInvitationDto | null> {
   const allowedEventIdSet = new Set(ctx.allowedPublishedEvents.map((e) => e.id));
 
   const rsvpsRes = await db
@@ -124,6 +126,36 @@ export async function buildPublicInvitationDto(
     )
     .bind(ctx.wedding.id, ctx.guest.id)
     .all<Pick<RsvpRow, "event_id" | "status" | "party_size" | "updated_at">>();
+
+  // Final fail-closed check against SQLite live UTC clock, token/guest/wedding state, and published event scope
+  const stillValid = await db
+    .prepare(
+      `SELECT 1 AS ok
+       FROM invitation_tokens t
+       JOIN guests g ON g.id = t.guest_id AND g.wedding_id = t.wedding_id
+       JOIN weddings w ON w.id = t.wedding_id
+       JOIN publication_revisions pr ON pr.id = w.published_revision_id AND pr.wedding_id = w.id
+       JOIN guest_events ge ON ge.guest_id = g.id AND ge.wedding_id = w.id
+       JOIN json_each(pr.validated_content_json, '$.events') pe
+         ON json_extract(pe.value, '$.id') = ge.event_id
+       WHERE t.id = ?
+         AND t.wedding_id = ?
+         AND t.guest_id = ?
+         AND t.revoked_at IS NULL
+         AND (t.expires_at IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', t.expires_at) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+         AND g.active = 1
+         AND w.status = 'published'
+         AND w.purged_at IS NULL
+         AND w.published_revision_id = ?
+         AND (w.expires_at IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', w.expires_at) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+       LIMIT 1`,
+    )
+    .bind(ctx.invite.id, ctx.wedding.id, ctx.guest.id, ctx.revision.id)
+    .first<{ ok: number }>();
+
+  if (!stillValid) {
+    return null;
+  }
 
   return {
     apiVersion: "1",
@@ -159,6 +191,7 @@ export async function buildPublicInvitationDto(
 
 /**
  * Explicit user-triggered open tracking (separated from resolve to prevent prefetch/crawler inflation).
+ * Enforces full live-UTC deadline, active token/guest, published non-purged wedding, and published event scope at SQL commit time.
  */
 export async function recordExplicitInvitationOpen(
   db: D1Database,
@@ -168,14 +201,37 @@ export async function recordExplicitInvitationOpen(
   if (!ctx) return { ok: false };
 
   const nowIso = new Date().toISOString();
-  await db
+  const updateRes = await db
     .prepare(
       `UPDATE invitation_tokens
        SET last_opened_at = ?
-       WHERE id = ? AND wedding_id = ? AND revoked_at IS NULL`,
+       WHERE id = ?
+         AND wedding_id = ?
+         AND revoked_at IS NULL
+         AND (expires_at IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', expires_at) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+         AND EXISTS (
+           SELECT 1
+           FROM guests g
+           JOIN weddings w ON w.id = g.wedding_id
+           JOIN publication_revisions pr ON pr.id = w.published_revision_id AND pr.wedding_id = w.id
+           JOIN guest_events ge ON ge.guest_id = g.id AND ge.wedding_id = w.id
+           JOIN json_each(pr.validated_content_json, '$.events') pe
+             ON json_extract(pe.value, '$.id') = ge.event_id
+           WHERE g.id = invitation_tokens.guest_id
+             AND g.wedding_id = invitation_tokens.wedding_id
+             AND g.active = 1
+             AND w.status = 'published'
+             AND w.purged_at IS NULL
+             AND w.published_revision_id = ?
+             AND (w.expires_at IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', w.expires_at) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+         )`,
     )
-    .bind(nowIso, ctx.invite.id, ctx.wedding.id)
+    .bind(nowIso, ctx.invite.id, ctx.wedding.id, ctx.revision.id)
     .run();
+
+  if ((updateRes.meta.changes ?? 0) === 0) {
+    return { ok: false };
+  }
 
   return { ok: true, openedAt: nowIso };
 }
@@ -275,7 +331,12 @@ export async function issueOrReissueGuestToken(
         .prepare(
           `INSERT OR IGNORE INTO invitations (id, wedding_id, guest_id, created_at)
            SELECT ?, ?, ?, ?
-           WHERE EXISTS (SELECT 1 FROM weddings WHERE id = ? AND purged_at IS NULL)`,
+           WHERE EXISTS (
+             SELECT 1 FROM weddings
+             WHERE id = ?
+               AND purged_at IS NULL
+               AND (expires_at IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', expires_at) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+           )`,
         )
         .bind(`invid_${guestId}`, weddingId, guestId, attemptNow, weddingId),
     ];
@@ -287,7 +348,12 @@ export async function issueOrReissueGuestToken(
             `UPDATE invitation_tokens
              SET revoked_at = ?
              WHERE wedding_id = ? AND guest_id = ? AND revoked_at IS NULL
-               AND EXISTS (SELECT 1 FROM weddings WHERE id = ? AND purged_at IS NULL)`,
+               AND EXISTS (
+                 SELECT 1 FROM weddings
+                 WHERE id = ?
+                   AND purged_at IS NULL
+                   AND (expires_at IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', expires_at) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+               )`,
           )
           .bind(attemptNow, weddingId, guestId, weddingId),
       );
@@ -325,11 +391,23 @@ export async function issueOrReissueGuestToken(
       const batchRes = await runAtomicBatch(db, statements);
       const tokenInsertRes = batchRes[batchRes.length - 1];
       if ((tokenInsertRes?.meta.changes ?? 0) === 0) {
+        const latest = await db
+          .prepare("SELECT purged_at FROM weddings WHERE id = ?")
+          .bind(weddingId)
+          .first<{ purged_at: string | null }>();
+        if (!latest || latest.purged_at !== null) {
+          return {
+            ok: false,
+            status: 410,
+            error: "WEDDING_PURGED",
+            message: "Wedding was purged or guest is no longer active",
+          };
+        }
         return {
           ok: false,
           status: 410,
-          error: "WEDDING_PURGED",
-          message: "Wedding was purged or guest is no longer active",
+          error: "WEDDING_EXPIRED",
+          message: "Wedding expired before token could be issued",
         };
       }
 

@@ -210,22 +210,25 @@ export function computeWeddingLifecycle(
   w: Pick<
     WeddingRow,
     "status" | "first_published_at" | "expires_at" | "expiry_version" | "purged_at"
-  >,
+  > & { full_purged_at?: string | null },
   nowMs = Date.now(),
 ): {
   firstPublishedAt: string | null;
   expiresAt: string | null;
   expiryVersion: number;
   purgedAt: string | null;
+  fullPurgedAt: string | null;
   remainingSeconds: number | null;
   lifecycleState: WeddingLifecycleState;
 } {
-  if (w.purged_at !== null) {
+  const fullPurgedAt = w.full_purged_at ?? null;
+  if (w.purged_at !== null || fullPurgedAt !== null) {
     return {
       firstPublishedAt: w.first_published_at,
       expiresAt: w.expires_at,
       expiryVersion: w.expiry_version,
-      purgedAt: w.purged_at,
+      purgedAt: w.purged_at ?? fullPurgedAt,
+      fullPurgedAt,
       remainingSeconds: 0,
       lifecycleState: "purged",
     };
@@ -236,6 +239,7 @@ export function computeWeddingLifecycle(
       expiresAt: w.expires_at,
       expiryVersion: w.expiry_version,
       purgedAt: null,
+      fullPurgedAt: null,
       remainingSeconds: 0,
       lifecycleState: "archived",
     };
@@ -246,6 +250,7 @@ export function computeWeddingLifecycle(
       expiresAt: w.expires_at,
       expiryVersion: w.expiry_version,
       purgedAt: null,
+      fullPurgedAt: null,
       remainingSeconds: null,
       lifecycleState: "draft",
     };
@@ -258,6 +263,7 @@ export function computeWeddingLifecycle(
       expiresAt: w.expires_at,
       expiryVersion: w.expiry_version,
       purgedAt: null,
+      fullPurgedAt: null,
       remainingSeconds: 0,
       lifecycleState: "expired_pending_cleanup",
     };
@@ -267,6 +273,7 @@ export function computeWeddingLifecycle(
     expiresAt: w.expires_at,
     expiryVersion: w.expiry_version,
     purgedAt: null,
+    fullPurgedAt: null,
     remainingSeconds: diffSec,
     lifecycleState:
       diffSec <= EXPIRING_SOON_THRESHOLD_SECONDS ? "expiring_soon" : "active",

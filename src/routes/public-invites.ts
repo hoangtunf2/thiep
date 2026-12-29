@@ -55,6 +55,12 @@ export function createPublicInviteRoutes() {
     }
 
     const dto = await buildPublicInvitationDto(c.env.DB, resolved);
+    if (!dto) {
+      return c.json(
+        { error: "INVITATION_NOT_FOUND", message: "Invitation not found or no longer active" },
+        404,
+      );
+    }
     return c.json(dto, 200);
   });
 

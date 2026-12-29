@@ -28,6 +28,7 @@ export interface WeddingRow {
   expires_at: string | null;
   expiry_version: number;
   purged_at: string | null;
+  full_purged_at: string | null;
   created_at: string;
   updated_at: string;
 }

@@ -115,12 +115,45 @@ export const createWeddingSchema = z.object({
   retentionDays: z.number().int().min(7).max(3650).default(365),
 });
 
-export const updateWeddingSchema = createWeddingSchema
-  .omit({ studioId: true, slug: true })
-  .partial()
-  .extend({
-    status: z.enum(["draft", "archived"]).optional(),
-  });
+export const updateWeddingSchema = z.object({
+  title: z.string().min(1).max(200).optional(),
+  brideName: z.string().min(1).max(120).optional(),
+  groomName: z.string().min(1).max(120).optional(),
+  timezone: z.string().min(1).max(64).optional(),
+  templateId: z
+    .string()
+    .regex(/^[a-z0-9-]+$/)
+    .max(64)
+    .optional(),
+  templateVersion: z
+    .string()
+    .regex(/^[a-zA-Z0-9._-]+$/)
+    .max(32)
+    .optional(),
+  theme: z
+    .object({
+      accent: z
+        .string()
+        .regex(/^#[0-9A-Fa-f]{6}$/)
+        .optional(),
+      background: z
+        .string()
+        .regex(/^#[0-9A-Fa-f]{6}$/)
+        .optional(),
+    })
+    .passthrough()
+    .optional(),
+  draftContent: z
+    .object({
+      brideParents: z.string().max(200).optional(),
+      groomParents: z.string().max(200).optional(),
+      story: z.string().max(2000).optional(),
+      publicGuestbook: z.boolean().optional(),
+    })
+    .optional(),
+  retentionDays: z.number().int().min(7).max(3650).optional(),
+  status: z.enum(["draft", "archived"]).optional(),
+});
 
 export const createWeddingEventSchema = z.object({
   slug: z

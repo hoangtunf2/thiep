@@ -45,6 +45,9 @@ export async function checkRateLimit(
   };
 }
 
+/**
+ * Stage 1 (archive-retention guest purge): eligible when manually archived past retention_days and guest data not yet purged.
+ */
 const ARCHIVE_PURGE_ELIGIBLE_SQL = `
   EXISTS (
     SELECT 1 FROM weddings
@@ -55,25 +58,27 @@ const ARCHIVE_PURGE_ELIGIBLE_SQL = `
   )
 `;
 
-const EXPIRY_PURGE_ELIGIBLE_SQL = `
+/**
+ * Stage 2 (full 15-day expiry wipe): eligible when full_purged_at IS NULL and wedding expires_at <= live UTC 'now'.
+ * Intentionally independent of purged_at so an earlier Stage 1 archive-retention purge NEVER blocks full expiry wipe.
+ */
+const EXPIRY_FULL_PURGE_ELIGIBLE_SQL = `
   EXISTS (
     SELECT 1 FROM weddings
     WHERE id = ?
-      AND purged_at IS NULL
+      AND full_purged_at IS NULL
       AND expires_at IS NOT NULL
       AND strftime('%Y-%m-%dT%H:%M:%fZ', expires_at) <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
   )
 `;
 
 /**
- * Purge expired rate-limit buckets, expired/revoked sessions, archived weddings past retention_days,
- * AND published weddings past their active 15-day (or extended) expires_at deadline.
+ * Purge expired rate-limit buckets, expired/revoked sessions, archived weddings past retention_days (Stage 1),
+ * AND published weddings past their active 15-day (or extended) expires_at deadline (Stage 2 full wipe).
  *
  * - Bounded by batchLimit (default 10 per invocation) to stay well within Cloudflare Free Tier Cron/D1 limits.
- * - Executes ALL deletes, lease invalidation, PII scrubbing, AND setting weddings.purged_at
- *   in ONE SINGLE ATOMIC db.batch() transaction per wedding.
- * - If an admin extends expires_at concurrently before the batch commits, EXPIRY_PURGE_ELIGIBLE_SQL
- *   evaluates FALSE at commit time and 0 rows are touched.
+ * - Executes ALL deletes, lease invalidation, PII scrubbing, AND tombstoning in ONE SINGLE ATOMIC db.batch() per wedding.
+ * - Stage 2 scrubs wedding display fields, slug (to non-PII 'purged-<id>'), audit slug metadata, events, revisions, media, and guest tables.
  */
 export async function runLifecycleCleanup(
   db: D1Database,
@@ -99,13 +104,13 @@ export async function runLifecycleCleanup(
       .run(),
   ]);
 
-  // 1. Scan active/published weddings past their wedding-level expires_at deadline (bounded batch)
+  // Stage 2: Scan weddings past their wedding-level expires_at deadline where full_purged_at IS NULL (even if purged_at was already set by Stage 1!)
   const dueExpired = options?.weddingId
     ? await db
         .prepare(
           `SELECT id FROM weddings
            WHERE id = ?
-             AND purged_at IS NULL
+             AND full_purged_at IS NULL
              AND expires_at IS NOT NULL
              AND strftime('%Y-%m-%dT%H:%M:%fZ', expires_at) <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
            LIMIT ?`,
@@ -115,7 +120,7 @@ export async function runLifecycleCleanup(
     : await db
         .prepare(
           `SELECT id FROM weddings
-           WHERE purged_at IS NULL
+           WHERE full_purged_at IS NULL
              AND expires_at IS NOT NULL
              AND strftime('%Y-%m-%dT%H:%M:%fZ', expires_at) <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
            ORDER BY expires_at ASC
@@ -126,43 +131,44 @@ export async function runLifecycleCleanup(
 
   let purgedExpiredWeddings = 0;
   for (const w of dueExpired.results) {
-    // Atomic single-batch wipe of ALL wedding-private data + non-PII tombstone
+    const purgedSlug = `purged-${w.id.replace(/[^a-zA-Z0-9-]/g, "").slice(0, 48)}`;
+    // Atomic single-batch FULL wipe of ALL wedding-private data + non-PII tombstone (including slug & legacy audit slug scrub)
     const batchResults = await db.batch([
       db
-        .prepare(`DELETE FROM delivery_jobs WHERE wedding_id = ? AND ${EXPIRY_PURGE_ELIGIBLE_SQL}`)
+        .prepare(`DELETE FROM delivery_jobs WHERE wedding_id = ? AND ${EXPIRY_FULL_PURGE_ELIGIBLE_SQL}`)
         .bind(w.id, w.id),
       db
-        .prepare(`DELETE FROM rsvp_requests WHERE wedding_id = ? AND ${EXPIRY_PURGE_ELIGIBLE_SQL}`)
+        .prepare(`DELETE FROM rsvp_requests WHERE wedding_id = ? AND ${EXPIRY_FULL_PURGE_ELIGIBLE_SQL}`)
         .bind(w.id, w.id),
       db
-        .prepare(`DELETE FROM rsvps WHERE wedding_id = ? AND ${EXPIRY_PURGE_ELIGIBLE_SQL}`)
+        .prepare(`DELETE FROM rsvps WHERE wedding_id = ? AND ${EXPIRY_FULL_PURGE_ELIGIBLE_SQL}`)
         .bind(w.id, w.id),
       db
-        .prepare(`DELETE FROM wishes WHERE wedding_id = ? AND ${EXPIRY_PURGE_ELIGIBLE_SQL}`)
+        .prepare(`DELETE FROM wishes WHERE wedding_id = ? AND ${EXPIRY_FULL_PURGE_ELIGIBLE_SQL}`)
         .bind(w.id, w.id),
       db
-        .prepare(`DELETE FROM invitation_tokens WHERE wedding_id = ? AND ${EXPIRY_PURGE_ELIGIBLE_SQL}`)
+        .prepare(`DELETE FROM invitation_tokens WHERE wedding_id = ? AND ${EXPIRY_FULL_PURGE_ELIGIBLE_SQL}`)
         .bind(w.id, w.id),
       db
-        .prepare(`DELETE FROM guest_import_items WHERE wedding_id = ? AND ${EXPIRY_PURGE_ELIGIBLE_SQL}`)
+        .prepare(`DELETE FROM guest_import_items WHERE wedding_id = ? AND ${EXPIRY_FULL_PURGE_ELIGIBLE_SQL}`)
         .bind(w.id, w.id),
       db
-        .prepare(`DELETE FROM guest_events WHERE wedding_id = ? AND ${EXPIRY_PURGE_ELIGIBLE_SQL}`)
+        .prepare(`DELETE FROM guest_events WHERE wedding_id = ? AND ${EXPIRY_FULL_PURGE_ELIGIBLE_SQL}`)
         .bind(w.id, w.id),
       db
-        .prepare(`DELETE FROM invitations WHERE wedding_id = ? AND ${EXPIRY_PURGE_ELIGIBLE_SQL}`)
+        .prepare(`DELETE FROM invitations WHERE wedding_id = ? AND ${EXPIRY_FULL_PURGE_ELIGIBLE_SQL}`)
         .bind(w.id, w.id),
       db
-        .prepare(`DELETE FROM guests WHERE wedding_id = ? AND ${EXPIRY_PURGE_ELIGIBLE_SQL}`)
+        .prepare(`DELETE FROM guests WHERE wedding_id = ? AND ${EXPIRY_FULL_PURGE_ELIGIBLE_SQL}`)
         .bind(w.id, w.id),
       db
-        .prepare(`DELETE FROM media_assets WHERE wedding_id = ? AND ${EXPIRY_PURGE_ELIGIBLE_SQL}`)
+        .prepare(`DELETE FROM media_assets WHERE wedding_id = ? AND ${EXPIRY_FULL_PURGE_ELIGIBLE_SQL}`)
         .bind(w.id, w.id),
       db
-        .prepare(`DELETE FROM publication_revisions WHERE wedding_id = ? AND ${EXPIRY_PURGE_ELIGIBLE_SQL}`)
+        .prepare(`DELETE FROM publication_revisions WHERE wedding_id = ? AND ${EXPIRY_FULL_PURGE_ELIGIBLE_SQL}`)
         .bind(w.id, w.id),
       db
-        .prepare(`DELETE FROM wedding_events WHERE wedding_id = ? AND ${EXPIRY_PURGE_ELIGIBLE_SQL}`)
+        .prepare(`DELETE FROM wedding_events WHERE wedding_id = ? AND ${EXPIRY_FULL_PURGE_ELIGIBLE_SQL}`)
         .bind(w.id, w.id),
       db
         .prepare(
@@ -173,27 +179,38 @@ export async function runLifecycleCleanup(
                errors_json = '[]',
                counts_json = '{"purged":true}',
                updated_at = ?
-           WHERE wedding_id = ? AND ${EXPIRY_PURGE_ELIGIBLE_SQL}`,
+           WHERE wedding_id = ? AND ${EXPIRY_FULL_PURGE_ELIGIBLE_SQL}`,
         )
         .bind(nowIso, w.id, w.id),
       db
         .prepare(
+          `UPDATE audit_events
+           SET metadata_minimal = '{"purged":true}'
+           WHERE wedding_id = ?
+             AND event_type = 'wedding.created'
+             AND ${EXPIRY_FULL_PURGE_ELIGIBLE_SQL}`,
+        )
+        .bind(w.id, w.id),
+      db
+        .prepare(
           `UPDATE weddings
            SET status = 'archived',
+               slug = ?,
                published_revision_id = NULL,
                title = '[PURGED]',
                bride_name = '[PURGED]',
                groom_name = '[PURGED]',
                theme_json = '{}',
                draft_content_json = '{}',
-               purged_at = ?,
+               purged_at = COALESCE(purged_at, ?),
+               full_purged_at = ?,
                updated_at = ?
            WHERE id = ?
-             AND purged_at IS NULL
+             AND full_purged_at IS NULL
              AND expires_at IS NOT NULL
              AND strftime('%Y-%m-%dT%H:%M:%fZ', expires_at) <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
         )
-        .bind(nowIso, nowIso, w.id),
+        .bind(purgedSlug, nowIso, nowIso, nowIso, w.id),
     ]);
 
     const tombstoneResult = batchResults[batchResults.length - 1];
@@ -202,7 +219,7 @@ export async function runLifecycleCleanup(
     }
   }
 
-  // 2. Scan manually archived weddings past retention_days (bounded batch)
+  // Stage 1: Scan manually archived weddings past retention_days where guest data has not yet been purged (purged_at IS NULL)
   const remainingBudget = Math.max(1, batchLimit - purgedExpiredWeddings);
   const dueArchived = options?.weddingId
     ? await db
