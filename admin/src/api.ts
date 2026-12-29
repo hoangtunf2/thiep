@@ -6,6 +6,7 @@ import type {
   DeliveryPreviewResponse,
   GuestsResponse,
   RsvpsResponse,
+  StudioRole,
   WeddingDetailResponse,
   WeddingListItem,
   WishesResponse,
@@ -25,6 +26,7 @@ export class ApiError extends Error {
   readonly code: string;
   readonly details?: unknown;
   readonly isNetworkError: boolean;
+  readonly isAborted: boolean;
 
   constructor(
     status: number,
@@ -32,6 +34,7 @@ export class ApiError extends Error {
     message: string,
     details?: unknown,
     isNetworkError = false,
+    isAborted = false,
   ) {
     super(message);
     this.name = "ApiError";
@@ -39,21 +42,26 @@ export class ApiError extends Error {
     this.code = code;
     this.details = details;
     this.isNetworkError = isNetworkError;
+    this.isAborted = isAborted;
   }
 }
 
 /**
- * Strictly in-memory session token container.
- * Never persists Bearer token to localStorage, sessionStorage, cookies, or console logs.
+ * Strictly in-memory session token container with monotonic sessionGeneration.
+ * - Never persists Bearer token to localStorage, sessionStorage, cookies, or console logs.
+ * - Monotonic generation prevents a stale 401 from an older session from wiping a newer session.
  */
 class InMemorySessionStore {
   private token: string | null = null;
   private expiresAt: string | null = null;
+  private generation = 0;
   private onUnauthorized: (() => void) | null = null;
 
-  setSession(token: string, expiresAt: string): void {
+  setSession(token: string, expiresAt: string): number {
+    this.generation += 1;
     this.token = token;
     this.expiresAt = expiresAt;
+    return this.generation;
   }
 
   getToken(): string | null {
@@ -64,18 +72,29 @@ class InMemorySessionStore {
     return this.expiresAt;
   }
 
-  clear(): void {
+  getGeneration(): number {
+    return this.generation;
+  }
+
+  clear(): number {
+    this.generation += 1;
     this.token = null;
     this.expiresAt = null;
+    return this.generation;
   }
 
   setUnauthorizedHandler(cb: () => void): void {
     this.onUnauthorized = cb;
   }
 
-  notifyUnauthorized(): void {
+  notifyUnauthorized(requestGeneration: number): boolean {
+    // Ignore stale 401 from a previous session or already-logged-out state
+    if (requestGeneration !== this.generation || this.token === null) {
+      return false;
+    }
     this.clear();
     if (this.onUnauthorized) this.onUnauthorized();
+    return true;
   }
 }
 
@@ -95,14 +114,15 @@ async function apiRequest<T>(
   method: string,
   path: string,
   body?: unknown,
-  opts?: { skipAuth?: boolean },
+  opts?: { skipAuth?: boolean; signal?: AbortSignal; explicitToken?: string },
 ): Promise<T> {
+  const reqGeneration = sessionStore.getGeneration();
   const headers: Record<string, string> = {};
   if (body !== undefined) {
     headers["Content-Type"] = "application/json";
   }
-  const token = sessionStore.getToken();
-  if (!opts?.skipAuth && token) {
+  const token = opts?.explicitToken ?? (opts?.skipAuth ? null : sessionStore.getToken());
+  if (token) {
     headers["Authorization"] = `Bearer ${token}`;
   }
 
@@ -113,9 +133,13 @@ async function apiRequest<T>(
       headers,
       cache: "no-store",
       referrerPolicy: "no-referrer",
+      signal: opts?.signal,
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
-  } catch {
+  } catch (err) {
+    if (opts?.signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+      throw new ApiError(0, "ABORTED", "Yêu cầu đã bị hủy do chuyển ngữ cảnh.", undefined, false, true);
+    }
     throw new ApiError(
       0,
       "NETWORK_ERROR",
@@ -137,8 +161,8 @@ async function apiRequest<T>(
     const code = typeof parsed?.error === "string" ? parsed.error : `HTTP_${res.status}`;
     const message =
       typeof parsed?.message === "string" ? parsed.message : `Lỗi máy chủ (HTTP ${res.status})`;
-    if (res.status === 401 && !opts?.skipAuth) {
-      sessionStore.notifyUnauthorized();
+    if (res.status === 401 && !opts?.skipAuth && !opts?.explicitToken) {
+      sessionStore.notifyUnauthorized(reqGeneration);
     }
     throw new ApiError(res.status, code, message, parsed?.details);
   }
@@ -156,37 +180,57 @@ export async function sha256ShortHex(input: string): Promise<string> {
 }
 
 export const adminApi = {
-  async health(): Promise<{ status: string; service: string; apiVersion: string }> {
-    return apiRequest("GET", "/health", undefined, { skipAuth: true });
+  async health(signal?: AbortSignal): Promise<{ status: string; service: string; apiVersion: string }> {
+    return apiRequest("GET", "/health", undefined, { skipAuth: true, signal });
   },
 
-  async login(email: string, password: string): Promise<{ user: AdminUser; expiresAt: string }> {
+  async login(
+    email: string,
+    password: string,
+  ): Promise<{ user: AdminUser; expiresAt: string; sessionGeneration: number }> {
     const data = await apiRequest<{ token: string; expiresAt: string; user: AdminUser }>(
       "POST",
       "/api/v1/admin/auth/login",
       { email, password },
       { skipAuth: true },
     );
-    sessionStore.setSession(data.token, data.expiresAt);
-    return { user: data.user, expiresAt: data.expiresAt };
+    const sessionGeneration = sessionStore.setSession(data.token, data.expiresAt);
+    return { user: data.user, expiresAt: data.expiresAt, sessionGeneration };
   },
 
-  async me(): Promise<{ user: AdminUser }> {
-    return apiRequest("GET", "/api/v1/admin/auth/me");
+  async me(signal?: AbortSignal): Promise<{ user: AdminUser }> {
+    return apiRequest("GET", "/api/v1/admin/auth/me", undefined, { signal });
   },
 
-  async logout(): Promise<void> {
+  async createStudioUser(payload: {
+    email: string;
+    displayName: string;
+    password: string;
+    role: StudioRole;
+  }): Promise<{ user: AdminUser }> {
+    return apiRequest("POST", "/api/v1/admin/auth/users", payload);
+  },
+
+  /**
+   * Immediately clears in-memory session state (incrementing generation) BEFORE best-effort
+   * remote revocation so logout ALWAYS succeeds cleanly even if the network fails.
+   */
+  async logout(): Promise<{ remoteRevoked: boolean }> {
+    const outgoingToken = sessionStore.getToken();
+    sessionStore.clear();
+    if (!outgoingToken) return { remoteRevoked: true };
     try {
-      if (sessionStore.getToken()) {
-        await apiRequest("POST", "/api/v1/admin/auth/logout");
-      }
-    } finally {
-      sessionStore.clear();
+      await apiRequest("POST", "/api/v1/admin/auth/logout", undefined, {
+        explicitToken: outgoingToken,
+      });
+      return { remoteRevoked: true };
+    } catch {
+      return { remoteRevoked: false };
     }
   },
 
-  async listWeddings(): Promise<{ weddings: WeddingListItem[] }> {
-    return apiRequest("GET", "/api/v1/admin/weddings");
+  async listWeddings(signal?: AbortSignal): Promise<{ weddings: WeddingListItem[] }> {
+    return apiRequest("GET", "/api/v1/admin/weddings", undefined, { signal });
   },
 
   async createWedding(payload: {
@@ -209,8 +253,10 @@ export const adminApi = {
     return apiRequest("POST", "/api/v1/admin/weddings", payload);
   },
 
-  async getWedding(weddingId: string): Promise<WeddingDetailResponse> {
-    return apiRequest("GET", `/api/v1/admin/weddings/${encodeURIComponent(weddingId)}`);
+  async getWedding(weddingId: string, signal?: AbortSignal): Promise<WeddingDetailResponse> {
+    return apiRequest("GET", `/api/v1/admin/weddings/${encodeURIComponent(weddingId)}`, undefined, {
+      signal,
+    });
   },
 
   async patchWedding(
@@ -258,27 +304,16 @@ export const adminApi = {
     );
   },
 
-  async upsertMedia(
-    weddingId: string,
-    payload: {
-      objectKey: string;
-      url: string;
-      alt: string;
-      sortOrder: number;
-      visibility: "public" | "private";
-    },
-  ): Promise<{ media: unknown }> {
-    return apiRequest(
-      "POST",
-      `/api/v1/admin/weddings/${encodeURIComponent(weddingId)}/media`,
-      payload,
-    );
-  },
-
   async previewWedding(
     weddingId: string,
+    signal?: AbortSignal,
   ): Promise<{ preview: Record<string, unknown>; weddingStatus: string }> {
-    return apiRequest("GET", `/api/v1/admin/weddings/${encodeURIComponent(weddingId)}/preview`);
+    return apiRequest(
+      "GET",
+      `/api/v1/admin/weddings/${encodeURIComponent(weddingId)}/preview`,
+      undefined,
+      { signal },
+    );
   },
 
   async publishWedding(weddingId: string): Promise<{
@@ -348,40 +383,103 @@ export const adminApi = {
     );
   },
 
-  async listGuests(weddingId: string, page = 1, limit = 50): Promise<GuestsResponse> {
+  async listGuests(
+    weddingId: string,
+    page = 1,
+    limit = 50,
+    signal?: AbortSignal,
+  ): Promise<GuestsResponse> {
     return apiRequest(
       "GET",
       `/api/v1/admin/weddings/${encodeURIComponent(weddingId)}/guests?page=${page}&limit=${limit}`,
+      undefined,
+      { signal },
     );
   },
 
-  async listRsvps(weddingId: string, page = 1, limit = 50): Promise<RsvpsResponse> {
+  /**
+   * Paginate across ALL guest pages (limit=100 per page) to collect all active inviteIds
+   * without silently truncating at 50 guests.
+   */
+  async listAllActiveInviteIds(
+    weddingId: string,
+    signal?: AbortSignal,
+  ): Promise<{ inviteIds: string[]; totalGuests: number }> {
+    const inviteIds: string[] = [];
+    let page = 1;
+    let totalGuests = 0;
+    while (true) {
+      const res = await this.listGuests(weddingId, page, 100, signal);
+      totalGuests = res.total;
+      for (const g of res.guests) {
+        if (g.activeInviteId) inviteIds.push(g.activeInviteId);
+      }
+      if (page * res.limit >= res.total || res.guests.length === 0) break;
+      page += 1;
+      if (page > 50) break; // safety cap (5,000 guests)
+    }
+    return { inviteIds, totalGuests };
+  },
+
+  async listRsvps(
+    weddingId: string,
+    page = 1,
+    limit = 50,
+    signal?: AbortSignal,
+  ): Promise<RsvpsResponse> {
     return apiRequest(
       "GET",
       `/api/v1/admin/weddings/${encodeURIComponent(weddingId)}/rsvps?page=${page}&limit=${limit}`,
+      undefined,
+      { signal },
     );
   },
 
-  async listWishes(weddingId: string, page = 1, limit = 50): Promise<WishesResponse> {
+  async listWishes(
+    weddingId: string,
+    page = 1,
+    limit = 50,
+    signal?: AbortSignal,
+  ): Promise<WishesResponse> {
     return apiRequest(
       "GET",
       `/api/v1/admin/weddings/${encodeURIComponent(weddingId)}/wishes?page=${page}&limit=${limit}`,
+      undefined,
+      { signal },
     );
   },
 
+  /**
+   * Batches >50 inviteIds into sequential chunks of 50 (matching Core API's 50-item max per call)
+   * so bulk share previews cover 51+ guests cleanly without silent truncation.
+   */
   async previewDeliveries(
     weddingId: string,
     inviteIds: string[],
     messageTemplate?: string,
   ): Promise<DeliveryPreviewResponse> {
-    return apiRequest(
-      "POST",
-      `/api/v1/admin/weddings/${encodeURIComponent(weddingId)}/deliveries/preview`,
-      {
-        inviteIds,
-        ...(messageTemplate && messageTemplate.trim() ? { messageTemplate: messageTemplate.trim() } : {}),
-      },
-    );
+    const allPreviews: DeliveryPreviewResponse["previews"] = [];
+    let realDeliveryEnabled = false;
+    for (let i = 0; i < inviteIds.length; i += 50) {
+      const chunk = inviteIds.slice(i, i + 50);
+      const res = await apiRequest<DeliveryPreviewResponse>(
+        "POST",
+        `/api/v1/admin/weddings/${encodeURIComponent(weddingId)}/deliveries/preview`,
+        {
+          inviteIds: chunk,
+          ...(messageTemplate && messageTemplate.trim()
+            ? { messageTemplate: messageTemplate.trim() }
+            : {}),
+        },
+      );
+      realDeliveryEnabled = res.realDeliveryEnabled;
+      allPreviews.push(...res.previews);
+    }
+    return {
+      weddingId,
+      realDeliveryEnabled,
+      previews: allPreviews,
+    };
   },
 
   async markSharedManually(
@@ -397,14 +495,21 @@ export const adminApi = {
 
   async listDeliveries(
     weddingId: string,
+    signal?: AbortSignal,
   ): Promise<{ realDeliveryEnabled: boolean; jobs: DeliveryJobItem[] }> {
-    return apiRequest("GET", `/api/v1/admin/weddings/${encodeURIComponent(weddingId)}/deliveries`);
+    return apiRequest(
+      "GET",
+      `/api/v1/admin/weddings/${encodeURIComponent(weddingId)}/deliveries`,
+      undefined,
+      { signal },
+    );
   },
 
   async downloadCsvExport(
     weddingId: string,
     type: "guests" | "rsvps" | "wishes",
   ): Promise<{ blob: Blob; filename: string }> {
+    const reqGeneration = sessionStore.getGeneration();
     const token = sessionStore.getToken();
     const headers: Record<string, string> = {};
     if (token) headers["Authorization"] = `Bearer ${token}`;
@@ -425,7 +530,7 @@ export const adminApi = {
     }
 
     if (!res.ok) {
-      if (res.status === 401) sessionStore.notifyUnauthorized();
+      if (res.status === 401) sessionStore.notifyUnauthorized(reqGeneration);
       let msg = `Không thể xuất CSV (HTTP ${res.status})`;
       let code = `HTTP_${res.status}`;
       try {

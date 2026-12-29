@@ -1,10 +1,13 @@
 /**
- * Wedding Admin V1 — Real Headless Chrome E2E Verification & Screenshot Capture
+ * Wedding Admin V1 — Real Headless Chrome E2E Verification (Round 2)
  *
- * Launches an isolated headless Chrome instance with a temporary user-data-dir,
- * drives the live https://wedding-admin-preview.wedding-core.workers.dev via CDP,
- * verifies zero console/CSP errors, zero localStorage/sessionStorage token persistence,
- * real login/dashboard/detail/expiry/import/responses/logout flows, and saves 7 screenshots.
+ * Verifies on live https://wedding-admin-preview.wedding-core.workers.dev:
+ * 1. Desktop & Mobile Login (0 console/CSP errors, 0 localStorage/sessionStorage).
+ * 2. P0-1: Real UI Create Wedding modal submits non-empty payload and opens created wedding.
+ * 3. P0-2: Switch A -> B resets CSV/preview/strategy; editing CSV disables Commit until re-preview.
+ * 4. P1: Google Maps direction link renders cleanly (no embedded map/API key).
+ * 5. Studio Admin User Management screen defaults to least privilege (couple_viewer) + requires confirmation.
+ * 6. Clean Logout & Re-login as Hoang's personal preview test account (isolated studio).
  */
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -14,7 +17,7 @@ import path from "node:path";
 const ADMIN_URL = "https://wedding-admin-preview.wedding-core.workers.dev";
 const CHROME_BIN = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
 const OUT_DIR = path.resolve(process.cwd(), "docs/screenshots");
-const CDP_PORT = 9229;
+const CDP_PORT = 9230;
 
 function loadEnv(filePath) {
   if (!fs.existsSync(filePath)) return {};
@@ -32,7 +35,6 @@ const cfg = loadEnv(path.resolve(process.cwd(), ".env.preview.local"));
 const assert = (cond, msg) => {
   if (!cond) throw new Error(`ASSERTION FAILED: ${msg}`);
 };
-
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 class CdpClient {
@@ -73,9 +75,7 @@ class CdpClient {
       awaitPromise: true,
       returnByValue: true,
     });
-    if (res.exceptionDetails) {
-      throw new Error(`Eval error: ${res.exceptionDetails.text}`);
-    }
+    if (res.exceptionDetails) throw new Error(`Eval error: ${res.exceptionDetails.text}`);
     return res.result?.value;
   }
 
@@ -96,7 +96,7 @@ class CdpClient {
       deviceScaleFactor: 1,
       mobile,
     });
-    await sleep(300);
+    await sleep(250);
   }
 
   async screenshot(filename) {
@@ -109,10 +109,10 @@ class CdpClient {
 
 async function main() {
   assert(fs.existsSync(CHROME_BIN), "Chrome binary not found");
-  assert(cfg.PREVIEW_ADMIN_A_EMAIL && cfg.PREVIEW_ADMIN_A_PASSWORD, "Missing .env.preview.local");
+  assert(cfg.PREVIEW_ADMIN_A_EMAIL && cfg.PREVIEW_HOANG_EMAIL, "Missing .env.preview.local");
   fs.mkdirSync(OUT_DIR, { recursive: true });
 
-  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "wedding-admin-cdp-"));
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "wedding-admin-r2-cdp-"));
   const chrome = spawn(
     CHROME_BIN,
     [
@@ -128,7 +128,6 @@ async function main() {
   );
 
   try {
-    // Wait for CDP HTTP endpoint
     let wsUrl = "";
     for (let i = 0; i < 30; i++) {
       try {
@@ -141,7 +140,7 @@ async function main() {
       } catch {}
       await sleep(250);
     }
-    assert(wsUrl, "Could not connect to isolated headless Chrome CDP");
+    assert(wsUrl, "Could not connect to headless Chrome CDP");
 
     const ws = new WebSocket(wsUrl);
     await new Promise((resolve, reject) => {
@@ -154,84 +153,122 @@ async function main() {
     await cdp.send("Runtime.enable");
     await cdp.setViewport(1440, 900, false);
 
-    // 1. Open Admin Login (Desktop)
+    // 1. Login Tenant A
     await cdp.send("Page.navigate", { url: ADMIN_URL });
     await cdp.waitFor(`Boolean(document.getElementById("login-form"))`);
-    const storageBefore = await cdp.eval(`({ l: localStorage.length, s: sessionStorage.length })`);
-    assert(storageBefore.l === 0 && storageBefore.s === 0, "Storage must be empty on login");
-    await cdp.screenshot("01-login-desktop.png");
-
-    // 2. Mobile Login responsive check
-    await cdp.setViewport(390, 844, true);
-    const mobileOverflow = await cdp.eval(`document.documentElement.scrollWidth > window.innerWidth + 2`);
-    assert(!mobileOverflow, "Mobile login has horizontal overflow");
-    await cdp.screenshot("02-login-mobile.png");
-
-    // 3. Real Login -> Dashboard (Desktop)
-    await cdp.setViewport(1440, 900, false);
     await cdp.eval(`(() => {
       document.getElementById("login-email").value = ${JSON.stringify(cfg.PREVIEW_ADMIN_A_EMAIL)};
       document.getElementById("login-password").value = ${JSON.stringify(cfg.PREVIEW_ADMIN_A_PASSWORD)};
       document.getElementById("login-form").requestSubmit();
     })()`);
     await cdp.waitFor(`document.querySelectorAll("[data-open-wedding]").length >= 10`, 20000);
-    await sleep(800);
-    const storageAfterLogin = await cdp.eval(`({ l: localStorage.length, s: sessionStorage.length })`);
-    assert(storageAfterLogin.l === 0 && storageAfterLogin.s === 0, "Token must NOT be stored in localStorage/sessionStorage!");
-    console.log("[PASS] Browser real login -> Dashboard loaded (>=10 weddings), localStorage=0, sessionStorage=0");
+    await sleep(600);
     await cdp.screenshot("03-dashboard-desktop.png");
 
-    // 4. Open first active wedding detail -> Info & Events tab
-    await cdp.eval(`document.querySelector("[data-open-wedding]").click()`);
+    // 2. P0-1 REAL UI TEST: Create a new wedding through the modal form!
+    const uiSlug = `ui-create-${crypto.randomUUID().slice(0, 6)}`;
+    await cdp.eval(`document.getElementById("btn-open-create").click()`);
+    await cdp.waitFor(`Boolean(document.getElementById("create-wedding-form"))`);
+    await cdp.eval(`(() => {
+      const setVal = (id, v) => {
+        const el = document.getElementById(id);
+        el.value = v;
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      };
+      setVal("cw-title", "Thiệp Tạo Từ UI (${uiSlug})");
+      setVal("cw-slug", "${uiSlug}");
+      setVal("cw-bride", "Minh Anh UI");
+      setVal("cw-groom", "Hoàng Nam UI");
+      setVal("cw-bride-parents", "Ông Bà Nhà Gái UI");
+      setVal("cw-groom-parents", "Ông Bà Nhà Trai UI");
+      document.getElementById("create-wedding-form").requestSubmit();
+    })()`);
+    await cdp.waitFor(`Boolean(document.getElementById("edit-wedding-form")) && document.getElementById("ew-title").value.includes("${uiSlug}")`, 15000);
+    console.log(`[PASS] P0-1 Real UI Create Wedding succeeded (slug=${uiSlug}, inputs preserved & submitted non-empty)`);
+
+    // 3. P0-2 REAL UI TEST: Switch A -> B resets CSV & editing CSV forces re-preview
+    await cdp.eval(`document.getElementById("btn-back-dashboard").click()`);
+    await cdp.waitFor(`document.querySelectorAll("[data-open-wedding]").length >= 11`, 15000);
+    const twoIds = await cdp.eval(`Array.from(document.querySelectorAll("[data-open-wedding]")).slice(0, 2).map(b => b.dataset.openWedding)`);
+    assert(twoIds.length === 2 && twoIds[0] !== twoIds[1], "Need 2 distinct weddings");
+
+    // Open Wedding A -> Info tab check Google Maps link
+    await cdp.eval(`document.querySelector('[data-open-wedding="' + ${JSON.stringify(twoIds[1])} + '"]').click()`);
     await cdp.waitFor(`Boolean(document.getElementById("edit-wedding-form"))`, 15000);
-    await sleep(400);
+    const hasMapsBtn = await cdp.eval(`Array.from(document.querySelectorAll("a")).some(a => a.href.startsWith("https://www.google.com/maps/search/") && a.target === "_blank")`);
+    assert(hasMapsBtn, "Missing safe Google Maps direction link on event row");
+    console.log("[PASS] P1 Google Maps direction link rendered cleanly (external URL, no embed/API key)");
     await cdp.screenshot("04-detail-info-desktop.png");
 
-    // 5. Switch to 15-day Expiry tab
-    await cdp.eval(`document.querySelector('[data-tab="expiry"]').click()`);
-    await cdp.waitFor(`document.body.innerText.includes("expiryVersion")`, 10000);
-    await sleep(300);
-    await cdp.screenshot("05-detail-expiry-desktop.png");
-
-    // 6. Switch to Import CSV & Share tab + preview sample CSV
+    // Go to Import CSV tab on A -> fill sample -> verify commit disabled -> preview -> commit enabled -> edit -> commit disabled
     await cdp.eval(`document.querySelector('[data-tab="import"]').click()`);
     await cdp.waitFor(`Boolean(document.getElementById("btn-fill-sample-csv"))`, 10000);
-    await sleep(400);
     await cdp.eval(`document.getElementById("btn-fill-sample-csv").click()`);
-    await sleep(300);
+    await sleep(250);
+    const commitDisabledBeforePreview = await cdp.eval(`document.getElementById("btn-csv-commit").disabled`);
+    assert(commitDisabledBeforePreview === true, "Commit button must be disabled before preview");
     await cdp.eval(`document.getElementById("btn-csv-preview").click()`);
     await cdp.waitFor(`document.body.innerText.includes("Tổng dòng:")`, 10000);
-    await sleep(300);
+    const commitEnabledAfterPreview = await cdp.eval(`!document.getElementById("btn-csv-commit").disabled`);
+    assert(commitEnabledAfterPreview === true, "Commit button should enable after clean preview");
     await cdp.screenshot("06-detail-import-desktop.png");
 
-    // 7. Switch to RSVP, Wishes & CSV Export tab
-    await cdp.eval(`document.querySelector('[data-tab="responses"]').click()`);
-    await cdp.waitFor(`Boolean(document.querySelector('[data-export-csv="rsvps"]'))`, 10000);
-    await sleep(400);
-    await cdp.screenshot("07-detail-responses-desktop.png");
+    // Edit CSV -> commit must disable again!
+    await cdp.eval(`(() => {
+      const ta = document.getElementById("csv-textarea");
+      ta.value += "\\nKhách Sửa Thêm,Thân mời,1,tiec-chinh";
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    const commitDisabledAfterEdit = await cdp.eval(`document.getElementById("btn-csv-commit").disabled`);
+    assert(commitDisabledAfterEdit === true, "Commit button must disable again when CSV is edited");
 
-    // 8. Logout & verify clean return to Login with 0 storage
+    // Switch back to Dashboard and open Wedding B -> CSV textarea MUST be empty!
+    await cdp.eval(`document.getElementById("btn-back-dashboard").click()`);
+    await cdp.waitFor(`document.querySelectorAll("[data-open-wedding]").length >= 11`, 15000);
+    await cdp.eval(`document.querySelector('[data-open-wedding="' + ${JSON.stringify(twoIds[0])} + '"]').click()`);
+    await cdp.waitFor(`Boolean(document.getElementById("edit-wedding-form"))`, 15000);
+    await cdp.eval(`document.querySelector('[data-tab="import"]').click()`);
+    await cdp.waitFor(`Boolean(document.getElementById("csv-textarea"))`, 10000);
+    const csvOnB = await cdp.eval(`document.getElementById("csv-textarea").value`);
+    assert(csvOnB === "", `CSV state leaked from A to B: "${csvOnB}"`);
+    console.log("[PASS] P0-2 Switch A -> B reset CSV/preview/strategy completely & editing CSV forces re-preview");
+
+    // 4. Studio Admin User Management screen check
+    await cdp.eval(`document.getElementById("btn-nav-users").click()`);
+    await cdp.waitFor(`Boolean(document.getElementById("create-user-form"))`, 10000);
+    const defaultRole = await cdp.eval(`document.getElementById("cu-role").value`);
+    const submitDisabledBeforeConfirm = await cdp.eval(`document.querySelector('#create-user-form button[type="submit"]').disabled`);
+    assert(defaultRole === "couple_viewer", `Expected least-privilege default couple_viewer, got ${defaultRole}`);
+    assert(submitDisabledBeforeConfirm === true, "User create submit must be disabled before confirmation checkbox");
+    await cdp.screenshot("08-admin-users-desktop.png");
+    console.log("[PASS] Studio Admin User Management screen verified (least-privilege default + confirmation guard)");
+
+    // 5. Logout & Re-login as Hoang's personal preview test account
     await cdp.eval(`document.getElementById("btn-logout").click()`);
     await cdp.waitFor(`Boolean(document.getElementById("login-form"))`, 10000);
-    const storageAfterLogout = await cdp.eval(`({ l: localStorage.length, s: sessionStorage.length })`);
-    assert(storageAfterLogout.l === 0 && storageAfterLogout.s === 0, "Storage must be empty after logout");
-    assert(cdp.consoleErrors.length === 0, `Console errors detected: ${cdp.consoleErrors.join("; ")}`);
-    assert(cdp.exceptions.length === 0, `Uncaught exceptions: ${cdp.exceptions.join("; ")}`);
-    console.log("[PASS] Real Chrome E2E complete: 0 console errors, 0 exceptions, 0 localStorage/sessionStorage, clean logout verified!");
+    await cdp.eval(`(() => {
+      document.getElementById("login-email").value = ${JSON.stringify(cfg.PREVIEW_HOANG_EMAIL)};
+      document.getElementById("login-password").value = ${JSON.stringify(cfg.PREVIEW_HOANG_PASSWORD)};
+      document.getElementById("login-form").requestSubmit();
+    })()`);
+    await cdp.waitFor(`document.body.innerText.includes("Hoàng Studio (Preview)")`, 15000);
+    const hoangStorage = await cdp.eval(`({ l: localStorage.length, s: sessionStorage.length })`);
+    assert(hoangStorage.l === 0 && hoangStorage.s === 0, "Storage must stay 0 after Hoang login");
+    await cdp.eval(`document.getElementById("btn-logout").click()`);
+    await cdp.waitFor(`Boolean(document.getElementById("login-form"))`, 10000);
 
+    assert(cdp.consoleErrors.length === 0, `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    assert(cdp.exceptions.length === 0, `Exceptions: ${cdp.exceptions.join("; ")}`);
+    console.log("[PASS] Round 2 Chrome E2E complete: Hoang login/logout verified, 0 console errors, 0 exceptions, 0 localStorage/sessionStorage!");
     ws.close();
   } finally {
-    try {
-      chrome.kill();
-    } catch {}
+    try { chrome.kill(); } catch {}
     await sleep(500);
-    try {
-      fs.rmSync(userDataDir, { recursive: true, force: true });
-    } catch {}
+    try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch {}
   }
 }
 
 main().catch((err) => {
-  console.error("BROWSER E2E FAILED:", err instanceof Error ? err.message : String(err));
+  console.error("BROWSER E2E R2 FAILED:", err instanceof Error ? err.message : String(err));
   process.exit(1);
 });

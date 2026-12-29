@@ -74,6 +74,30 @@ export function isExampleTemplateUrl(url: string): boolean {
   return url.includes("example.workers.dev") || url.includes("example.com");
 }
 
+/**
+ * Builds a safe external Google Maps directions URL from an optional custom http(s) mapsUrl
+ * or falls back to a standard Google Maps search URL by venue + address (zero map embeds / zero API key).
+ */
+export function buildGoogleMapsUrl(
+  mapsUrl: string | null | undefined,
+  venue: string,
+  address?: string | null,
+): string | null {
+  if (mapsUrl) {
+    try {
+      const parsed = new URL(mapsUrl);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        return parsed.toString();
+      }
+    } catch {
+      // fall through to venue/address query
+    }
+  }
+  const query = [venue, address].filter((s) => Boolean(s && s.trim())).join(", ").trim();
+  if (!query) return null;
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+}
+
 export function formatApiErrorVi(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.isNetworkError) {
