@@ -1,5 +1,6 @@
 import "./styles.css";
 import { ApiError, adminApi, getApiBaseUrl, sessionStore, sha256ShortHex } from "./api";
+import { icons } from "./icons";
 import {
   aggregateDashboardMetrics,
   buildCsvPreviewBindingKey,
@@ -221,6 +222,7 @@ let toastTimer: number | null = null;
 let dashboardReqGen = 0;
 let detailReqGen = 0;
 let tabReqGen = 0;
+let csvOpGen = 0;
 let dashboardAbort: AbortController | null = null;
 let detailAbort: AbortController | null = null;
 let tabAbort: AbortController | null = null;
@@ -229,6 +231,7 @@ function abortAllInFlight(): void {
   dashboardReqGen += 1;
   detailReqGen += 1;
   tabReqGen += 1;
+  csvOpGen += 1;
   dashboardAbort?.abort();
   detailAbort?.abort();
   tabAbort?.abort();
@@ -238,6 +241,7 @@ function abortAllInFlight(): void {
 }
 
 function resetWeddingScopedState(): void {
+  csvOpGen += 1;
   state.detail = null;
   state.detailError = null;
   state.previewDtoModal = null;
@@ -453,55 +457,136 @@ async function copyTextSafe(text: string, label: string): Promise<void> {
 function renderLogin(): string {
   return `
     <div class="login-wrap">
-      <div class="login-card">
-        <h1>Wedding Admin V1</h1>
-        <p class="muted" style="margin-top:0">Cổng quản trị studio kết nối trực tiếp Wedding Core API (dữ liệu giả thử nghiệm).</p>
-        <div class="banner banner-info">
-          <strong>Bảo mật phiên:</strong> Bearer token chỉ lưu trong bộ nhớ RAM trình duyệt (không dùng <code>localStorage</code>/<code>sessionStorage</code>). Tải lại trang hoặc đăng xuất sẽ xóa ngay phiên.
+      <aside class="login-hero">
+        <div class="login-hero-brand">
+          <span class="brand-mark">${icons.rings(20)}</span>
+          <div>
+            <div class="brand-title">Wedding Studio Console</div>
+            <div class="brand-sub">Wedding Core V1 · Cloudflare Free Preview</div>
+          </div>
         </div>
-        ${state.loginError ? `<div class="banner banner-danger" role="alert">${esc(state.loginError)}</div>` : ""}
-        <form id="login-form">
-          <div class="field">
-            <label for="login-email">Email tài khoản studio</label>
-            <input id="login-email" class="input" type="email" required autocomplete="username" placeholder="studio-tenant-a@example.invalid" />
+        <div>
+          <h2>Điều khiển thiệp cưới trực tuyến tinh gọn &amp; bảo mật.</h2>
+          <p>Quản lý vòng đời thiệp 15 ngày, danh sách khách mời UTF-8, link 192-bit riêng tư, phản hồi RSVP và lời chúc trong một bảng điều khiển duy nhất.</p>
+          <ul class="login-feature-list">
+            <li>${icons.shield()} <span>Phiên Bearer chỉ lưu trong RAM — không dùng <code>localStorage</code></span></li>
+            <li>${icons.clock()} <span>Tự động quản lý hạn 15 ngày &amp; Cron dọn dữ liệu hết hạn</span></li>
+            <li>${icons.users()} <span>Cô lập dữ liệu chặt chẽ giữa các tài khoản studio / tenant</span></li>
+          </ul>
+        </div>
+        <div class="muted" style="color:#94a3b8">Môi trường thử nghiệm dữ liệu giả · Chưa gửi tin thật</div>
+      </aside>
+      <div class="login-panel">
+        <div class="login-card">
+          <h1>Đăng nhập Studio</h1>
+          <p class="muted" style="margin-top:0;margin-bottom:16px">Kết nối trực tiếp Wedding Core API (dữ liệu giả thử nghiệm).</p>
+          <div class="banner banner-info">
+            <strong>Bảo mật phiên:</strong> Bearer token chỉ lưu trong bộ nhớ RAM trình duyệt (không dùng <code>localStorage</code>/<code>sessionStorage</code>). Tải lại trang hoặc đăng xuất sẽ xóa ngay phiên.
           </div>
-          <div class="field">
-            <label for="login-password">Mật khẩu</label>
-            <input id="login-password" class="input" type="password" required autocomplete="current-password" placeholder="••••••••••••" />
-          </div>
-          <div class="field">
-            <label>Core API Endpoint</label>
-            <input class="input mono" type="text" readonly value="${esc(getApiBaseUrl())}" />
-          </div>
-          <button class="btn btn-primary" style="width:100%;padding:10px" type="submit" ${state.loginLoading ? "disabled" : ""}>
-            ${state.loginLoading ? "Đang xác thực..." : "Đăng nhập quản trị"}
-          </button>
-        </form>
-        <p class="field-hint" style="margin-top:12px">
-          Lưu ý: Chưa có web thiệp khách mời thương mại, chưa bật gửi SMS/Messenger thật. Không có chức năng tự đăng ký công khai.
-        </p>
+          ${state.loginError ? `<div class="banner banner-danger" role="alert">${esc(state.loginError)}</div>` : ""}
+          <form id="login-form">
+            <div class="field">
+              <label for="login-email">Email tài khoản studio</label>
+              <input id="login-email" class="input" type="email" required autocomplete="username" placeholder="hoang-preview@example.invalid" />
+            </div>
+            <div class="field">
+              <label for="login-password">Mật khẩu</label>
+              <input id="login-password" class="input" type="password" required autocomplete="current-password" placeholder="••••••••••••" />
+            </div>
+            <div class="field">
+              <label>Core API Endpoint</label>
+              <input class="input mono" type="text" readonly value="${esc(getApiBaseUrl())}" />
+            </div>
+            <button class="btn btn-primary" style="width:100%;min-height:44px" type="submit" ${state.loginLoading ? "disabled" : ""}>
+              ${icons.shield()} ${state.loginLoading ? "Đang xác thực..." : "Đăng nhập quản trị"}
+            </button>
+          </form>
+          <p class="field-hint" style="margin-top:14px">
+            Lưu ý: Chưa có web thiệp khách mời thương mại, chưa bật gửi SMS/Messenger thật. Không có chức năng tự đăng ký công khai.
+          </p>
+        </div>
       </div>
     </div>
   `;
 }
 
-function renderTopbar(): string {
+function renderSidebar(): string {
   const u = state.user!;
   return `
-    <header class="topbar">
-      <div class="brand" id="nav-brand" title="Về trang tổng quan">
-        <span>Wedding Admin V1</span>
-        <span class="brand-tag">Preview · Dữ liệu giả</span>
-      </div>
-      <div class="topbar-right">
-        <span class="user-pill">${esc(u.displayName)} · <strong>${esc(u.role)}</strong></span>
+    <aside class="sidebar" aria-label="Điều hướng chính">
+      <button type="button" class="sidebar-brand" id="nav-brand" title="Về trang tổng quan">
+        <span class="brand-mark">${icons.rings(18)}</span>
+        <div>
+          <div class="brand-title">Wedding Admin</div>
+          <div class="brand-sub">Studio Console V1</div>
+        </div>
+      </button>
+
+      <nav class="sidebar-nav">
+        <div class="nav-section-label">Không gian làm việc</div>
+        <button type="button" class="nav-item ${state.view === "dashboard" ? "active" : ""}" id="nav-side-dashboard">
+          ${icons.dashboard()} <span>Tổng quan &amp; Thiệp</span>
+        </button>
         ${
           u.role === "studio_admin"
-            ? `<button class="btn btn-ghost-light btn-sm" id="btn-nav-users">${state.view === "users" ? "← Danh sách thiệp" : "Quản lý tài khoản"}</button>`
+            ? `<button type="button" class="nav-item ${state.view === "users" ? "active" : ""}" id="btn-nav-users">
+                ${icons.users()} <span>Quản lý tài khoản</span>
+              </button>`
             : ""
         }
-        ${state.view === "detail" ? `<button class="btn btn-ghost-light btn-sm" id="btn-back-dashboard">← Danh sách thiệp</button>` : ""}
-        <button class="btn btn-ghost-light btn-sm" id="btn-logout">Đăng xuất</button>
+        ${
+          state.view === "detail" && state.detail
+            ? `
+              <div class="nav-section-label" style="margin-top:12px">Thiệp đang mở</div>
+              <div class="user-card" style="margin:4px 4px 0">
+                <div class="user-card-name">${esc(state.detail.wedding.title)}</div>
+                <div class="user-card-role">${esc(state.detail.wedding.slug)}</div>
+              </div>
+            `
+            : ""
+        }
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="user-card">
+          <div class="user-card-name">${esc(u.displayName)}</div>
+          <div class="user-card-role">${esc(u.role)}</div>
+        </div>
+        <button type="button" class="btn btn-ghost-dark btn-sm" id="btn-logout">
+          ${icons.logout()} <span>Đăng xuất</span>
+        </button>
+      </div>
+    </aside>
+  `;
+}
+
+function renderTopbar(): string {
+  const u = state.user!;
+  const heading =
+    state.view === "users"
+      ? "Quản lý tài khoản studio"
+      : state.view === "detail" && state.detail
+        ? state.detail.wedding.title
+        : "Tổng quan Studio";
+
+  return `
+    <header class="topbar">
+      <div class="topbar-title-group">
+        ${
+          state.view === "detail"
+            ? `<button type="button" class="btn btn-sm" id="btn-back-dashboard">${icons.arrowLeft()} <span>Danh sách</span></button>`
+            : ""
+        }
+        <h1 class="topbar-heading">${esc(heading)}</h1>
+        <span class="env-pill">${icons.sparkles()} Preview · Dữ liệu giả</span>
+      </div>
+      <div class="topbar-right">
+        ${
+          u.role === "studio_admin"
+            ? `<button type="button" class="btn btn-sm mobile-only" id="btn-mobile-users">${icons.users()} <span>Tài khoản</span></button>`
+            : ""
+        }
+        <button type="button" class="btn btn-sm mobile-only" id="btn-mobile-logout">${icons.logout()} <span>Thoát</span></button>
       </div>
     </header>
   `;
@@ -619,22 +704,34 @@ function renderDashboard(): string {
 
     <div class="kpi-grid">
       <div class="kpi-card">
-        <div class="kpi-label">Tổng số thiệp</div>
+        <div class="kpi-head">
+          <div class="kpi-label">Tổng số thiệp</div>
+          <span class="kpi-icon">${icons.rings(16)}</span>
+        </div>
         <div class="kpi-value">${state.weddings.length}</div>
         <div class="kpi-sub">${activeCount} đang hoạt động · ${draftCount} nháp</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">Tổng khách mời</div>
+        <div class="kpi-head">
+          <div class="kpi-label">Tổng khách mời</div>
+          <span class="kpi-icon">${icons.users()}</span>
+        </div>
         <div class="kpi-value" style="${m.status === "error" ? "font-size:18px;color:var(--danger)" : ""}">${esc(guestsValueText)}</div>
         <div class="kpi-sub">${esc(metricScopeSub)}</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">Tổng phản hồi RSVP</div>
+        <div class="kpi-head">
+          <div class="kpi-label">Tổng phản hồi RSVP</div>
+          <span class="kpi-icon">${icons.heart()}</span>
+        </div>
         <div class="kpi-value" style="${m.status === "error" ? "font-size:18px;color:var(--danger)" : ""}">${esc(rsvpsValueText)}</div>
         <div class="kpi-sub">${esc(metricScopeSub)}</div>
       </div>
       <div class="kpi-card ${expiringCount > 0 ? "kpi-warn" : ""}">
-        <div class="kpi-label">Sắp hết hạn / Chờ dọn</div>
+        <div class="kpi-head">
+          <div class="kpi-label">Sắp hết hạn / Chờ dọn</div>
+          <span class="kpi-icon">${icons.clock()}</span>
+        </div>
         <div class="kpi-value">${expiringCount}</div>
         <div class="kpi-sub">Ngưỡng cảnh báo ≤ 3 ngày</div>
       </div>
@@ -661,8 +758,8 @@ function renderDashboard(): string {
           </select>
         </div>
         <div class="actions-row">
-          <button class="btn" id="btn-refresh-dashboard">Làm mới</button>
-          ${canCreate ? `<button class="btn btn-primary" id="btn-open-create">+ Tạo thiệp mới</button>` : ""}
+          <button class="btn" id="btn-refresh-dashboard">${icons.refresh()} <span>Làm mới</span></button>
+          ${canCreate ? `<button class="btn btn-primary" id="btn-open-create">${icons.plus()} <span>Tạo thiệp mới</span></button>` : ""}
         </div>
       </div>
 
@@ -897,7 +994,7 @@ function renderDetailInfoTab(detail: WeddingDetailResponse, locked: boolean, can
                             ${ev.address ? `<div class="muted">${esc(ev.address)}</div>` : ""}
                             ${
                               mapsHref
-                                ? `<a class="btn btn-sm" style="margin-top:6px;text-decoration:none" href="${esc(mapsHref)}" target="_blank" rel="noopener noreferrer">Chỉ đường (Google Maps)</a>`
+                                ? `<a class="btn btn-sm" style="margin-top:6px;text-decoration:none" href="${esc(mapsHref)}" target="_blank" rel="noopener noreferrer">${icons.mapPin()} <span>Chỉ đường (Google Maps)</span></a>`
                                 : ""
                             }
                           </td>
@@ -1492,11 +1589,11 @@ function renderDetailView(): string {
     </div>
 
     <nav class="tabs" aria-label="Quản lý thiệp">
-      <button class="tab-btn ${state.detailTab === "info" ? "active" : ""}" data-tab="info">Thông tin &amp; Sự kiện</button>
-      <button class="tab-btn ${state.detailTab === "expiry" ? "active" : ""}" data-tab="expiry">Thời hạn 15 ngày</button>
-      <button class="tab-btn ${state.detailTab === "import" ? "active" : ""}" data-tab="import">Import CSV &amp; Chia sẻ</button>
-      <button class="tab-btn ${state.detailTab === "guests" ? "active" : ""}" data-tab="guests">Khách mời</button>
-      <button class="tab-btn ${state.detailTab === "responses" ? "active" : ""}" data-tab="responses">RSVP, Lời chúc &amp; CSV</button>
+      <button class="tab-btn ${state.detailTab === "info" ? "active" : ""}" data-tab="info">${icons.rings(15)} <span>Thông tin &amp; Sự kiện</span></button>
+      <button class="tab-btn ${state.detailTab === "expiry" ? "active" : ""}" data-tab="expiry">${icons.clock()} <span>Thời hạn 15 ngày</span></button>
+      <button class="tab-btn ${state.detailTab === "import" ? "active" : ""}" data-tab="import">${icons.upload()} <span>Import CSV &amp; Chia sẻ</span></button>
+      <button class="tab-btn ${state.detailTab === "guests" ? "active" : ""}" data-tab="guests">${icons.users()} <span>Khách mời</span></button>
+      <button class="tab-btn ${state.detailTab === "responses" ? "active" : ""}" data-tab="responses">${icons.heart()} <span>RSVP, Lời chúc &amp; CSV</span></button>
     </nav>
 
     ${
@@ -1566,16 +1663,19 @@ function render(): void {
 
   root.innerHTML = `
     <div class="app-shell">
-      ${renderTopbar()}
-      <main class="main-container">
-        ${
-          state.view === "dashboard"
-            ? renderDashboard()
-            : state.view === "users"
-              ? renderUsersView()
-              : renderDetailView()
-        }
-      </main>
+      ${renderSidebar()}
+      <div class="workspace-col">
+        ${renderTopbar()}
+        <main class="main-container">
+          ${
+            state.view === "dashboard"
+              ? renderDashboard()
+              : state.view === "users"
+                ? renderUsersView()
+                : renderDetailView()
+          }
+        </main>
+      </div>
     </div>
     ${renderCreateModal()}
     ${renderExtraModals()}
@@ -1627,11 +1727,12 @@ function bindAppEvents(): void {
   };
 
   document.getElementById("nav-brand")?.addEventListener("click", goDashboard);
+  document.getElementById("nav-side-dashboard")?.addEventListener("click", goDashboard);
   document.getElementById("btn-back-dashboard")?.addEventListener("click", goDashboard);
   document.getElementById("btn-back-dashboard-err")?.addEventListener("click", goDashboard);
   document.getElementById("btn-back-from-users")?.addEventListener("click", goDashboard);
 
-  document.getElementById("btn-nav-users")?.addEventListener("click", () => {
+  const openUsersView = () => {
     if (state.view === "users") {
       goDashboard();
       return;
@@ -1643,14 +1744,20 @@ function bindAppEvents(): void {
     state.userCreateError = null;
     state.userCreateSuccess = null;
     render();
-  });
+  };
 
-  document.getElementById("btn-logout")?.addEventListener("click", async () => {
+  document.getElementById("btn-nav-users")?.addEventListener("click", openUsersView);
+  document.getElementById("btn-mobile-users")?.addEventListener("click", openUsersView);
+
+  const doLogout = async () => {
     abortAllInFlight();
     state = initialState();
     render();
     await adminApi.logout();
-  });
+  };
+
+  document.getElementById("btn-logout")?.addEventListener("click", doLogout);
+  document.getElementById("btn-mobile-logout")?.addEventListener("click", doLogout);
 
   // Studio Admin Users screen events
   const cuEmail = document.getElementById("cu-email") as HTMLInputElement | null;
@@ -2051,14 +2158,14 @@ function bindAppEvents(): void {
     }
   });
 
-  // Import CSV & Share tab — invalidate preview whenever CSV text or duplicateStrategy changes!
+  // Import CSV & Share tab — invalidate preview & bump csvOpGen whenever CSV text or file selection changes!
   const csvArea = document.getElementById("csv-textarea") as HTMLTextAreaElement | null;
   csvArea?.addEventListener("input", () => {
+    csvOpGen += 1;
     state.csvText = csvArea.value;
     state.csvPreview = null;
     state.csvPreviewBoundKey = null;
     state.csvCommit = null;
-    // Update commit button disabled state cleanly without losing textarea cursor
     const commitBtn = document.getElementById("btn-csv-commit") as HTMLButtonElement | null;
     if (commitBtn) commitBtn.disabled = true;
   });
@@ -2080,6 +2187,7 @@ function bindAppEvents(): void {
   document.getElementById("btn-fill-sample-csv")?.addEventListener("click", async () => {
     if (!wid) return;
     const reqSessionGen = sessionStore.getGeneration();
+    const myCsvOp = ++csvOpGen;
     const targetWid = wid;
     const targetTab = state.detailTab;
     const slug = state.detail?.events[0]?.slug ?? "tiec-chinh";
@@ -2090,6 +2198,7 @@ function bindAppEvents(): void {
       `Lê Hoàng Mẫu C,Thân mời,1,${slug}`,
     ].join("\n");
     const isStillValid = () =>
+      myCsvOp === csvOpGen &&
       reqSessionGen === sessionStore.getGeneration() &&
       state.selectedWeddingId === targetWid &&
       state.detailTab === targetTab;
@@ -2115,9 +2224,11 @@ function bindAppEvents(): void {
     const file = input.files?.[0];
     if (!file) return;
     const reqSessionGen = sessionStore.getGeneration();
+    const myCsvOp = ++csvOpGen;
     const targetWid = wid;
     const targetTab = state.detailTab;
     const isStillValid = () =>
+      myCsvOp === csvOpGen &&
       reqSessionGen === sessionStore.getGeneration() &&
       state.selectedWeddingId === targetWid &&
       state.detailTab === targetTab;

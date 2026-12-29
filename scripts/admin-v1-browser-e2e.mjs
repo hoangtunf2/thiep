@@ -153,9 +153,17 @@ async function main() {
     await cdp.send("Runtime.enable");
     await cdp.setViewport(1440, 900, false);
 
-    // 1. Login Tenant B (synthetic studio_admin with seeded active wedding)
+    // 1. Capture new UI Login Desktop & Mobile, then login Tenant B
     await cdp.send("Page.navigate", { url: ADMIN_URL });
     await cdp.waitFor(`Boolean(document.getElementById("login-form"))`);
+    await sleep(300);
+    await cdp.screenshot("01-login-desktop.png");
+    await cdp.setViewport(390, 844, true);
+    const loginMobileOverflow = await cdp.eval(`document.documentElement.scrollWidth > window.innerWidth + 2`);
+    assert(!loginMobileOverflow, "Mobile login has horizontal overflow");
+    await cdp.screenshot("02-login-mobile.png");
+    await cdp.setViewport(1440, 900, false);
+
     await cdp.eval(`(() => {
       document.getElementById("login-email").value = ${JSON.stringify(cfg.PREVIEW_ADMIN_B_EMAIL)};
       document.getElementById("login-password").value = ${JSON.stringify(cfg.PREVIEW_ADMIN_B_PASSWORD)};
@@ -163,6 +171,7 @@ async function main() {
     })()`);
     await cdp.waitFor(`document.querySelectorAll("[data-open-wedding]").length >= 1`, 20000);
     await sleep(500);
+    await cdp.screenshot("03-dashboard-desktop.png");
 
     // 2. P0-1 REAL UI TEST: Create a new wedding through the modal form!
     const uiSlug = `ui-r3-${crypto.randomUUID().slice(0, 6)}`;

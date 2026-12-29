@@ -372,4 +372,60 @@ describe("Wedding Admin V1 — Round 1 Review Regressions (P0 & P1)", () => {
     fetchMock.mockRestore();
     sessionStore.clear();
   });
+
+  it("R3 P1: csvOpGen prevents out-of-order 2-file read on same wedding AND A -> B -> A revisit from overwriting newer CSV", async () => {
+    let csvOpGen = 0;
+    let activeWedding = "wed_A";
+    const sessionGen = sessionStore.setSession("op-gen-tok", "2027-01-01T00:00:00Z");
+
+    let resolveFile1!: (s: string) => void;
+    let resolveFile2!: (s: string) => void;
+    const f1 = () => new Promise<string>((r) => { resolveFile1 = r; });
+    const f2 = () => new Promise<string>((r) => { resolveFile2 = r; });
+    const hashFn = async (s: string) => `h_${s.length}`;
+
+    // Select File 1 (slow) on Wedding A
+    const op1 = ++csvOpGen;
+    const task1 = readCsvFileGuarded(
+      f1,
+      hashFn,
+      "wed_A",
+      () => op1 === csvOpGen && activeWedding === "wed_A" && sessionStore.getGeneration() === sessionGen,
+    );
+
+    // Select File 2 (fast) on SAME Wedding A before File 1 finishes
+    const op2 = ++csvOpGen;
+    const task2 = readCsvFileGuarded(
+      f2,
+      hashFn,
+      "wed_A",
+      () => op2 === csvOpGen && activeWedding === "wed_A" && sessionStore.getGeneration() === sessionGen,
+    );
+
+    resolveFile2("display_name\nFile Mới #2");
+    const res2 = await task2;
+    expect(res2?.csvText).toBe("display_name\nFile Mới #2");
+
+    // Slow File 1 finishes AFTER File 2 -> MUST be discarded (returns null)
+    resolveFile1("display_name\nFile Cũ #1");
+    expect(await task1).toBeNull();
+
+    // Also test A -> B -> A revisit: switching away increments csvOpGen, so returning to A still rejects stale file from first visit!
+    let resolveVisit1!: (s: string) => void;
+    const opVisit1 = ++csvOpGen;
+    const taskVisit1 = readCsvFileGuarded(
+      () => new Promise<string>((r) => { resolveVisit1 = r; }),
+      hashFn,
+      "wed_A",
+      () => opVisit1 === csvOpGen && activeWedding === "wed_A" && sessionStore.getGeneration() === sessionGen,
+    );
+    activeWedding = "wed_B";
+    csvOpGen += 1; // resetWeddingScopedState()
+    activeWedding = "wed_A";
+    csvOpGen += 1; // resetWeddingScopedState()
+    resolveVisit1("display_name\nStale Visit 1");
+    expect(await taskVisit1).toBeNull();
+
+    sessionStore.clear();
+  });
 });
