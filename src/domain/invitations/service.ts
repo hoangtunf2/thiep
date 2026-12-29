@@ -109,15 +109,14 @@ export async function resolveActiveInvitationContext(
 /**
  * Build Public Invitation DTO (strictly read-only — does NOT mutate last_opened_at).
  * Reads RSVPs stably by (wedding_id, guest_id) so token rotation preserves guest responses.
- * Performs a final fail-closed SQL live-UTC re-verification AFTER reading RSVPs so an in-flight
- * request that crosses the wedding/token deadline or gets revoked never discloses PII.
+ * Performs a final fail-closed SQL live-UTC re-verification AFTER reading RSVPs that fetches
+ * the exact currently authorized published event IDs and filters BOTH wedding.events and
+ * guest.rsvps by that live set (returning null -> 404 if 0 events remain or state changed).
  */
 export async function buildPublicInvitationDto(
   db: D1Database,
   ctx: ResolvedActiveInvite,
 ): Promise<PublicInvitationDto | null> {
-  const allowedEventIdSet = new Set(ctx.allowedPublishedEvents.map((e) => e.id));
-
   const rsvpsRes = await db
     .prepare(
       `SELECT event_id, status, party_size, updated_at
@@ -127,10 +126,11 @@ export async function buildPublicInvitationDto(
     .bind(ctx.wedding.id, ctx.guest.id)
     .all<Pick<RsvpRow, "event_id" | "status" | "party_size" | "updated_at">>();
 
-  // Final fail-closed check against SQLite live UTC clock, token/guest/wedding state, and published event scope
-  const stillValid = await db
+  // Final fail-closed re-authorization against SQLite live UTC clock, token/guest/wedding state,
+  // and exact currently authorized guest_events intersected with the active published revision.
+  const stillAllowedEventsRes = await db
     .prepare(
-      `SELECT 1 AS ok
+      `SELECT DISTINCT ge.event_id
        FROM invitation_tokens t
        JOIN guests g ON g.id = t.guest_id AND g.wedding_id = t.wedding_id
        JOIN weddings w ON w.id = t.wedding_id
@@ -147,13 +147,17 @@ export async function buildPublicInvitationDto(
          AND w.status = 'published'
          AND w.purged_at IS NULL
          AND w.published_revision_id = ?
-         AND (w.expires_at IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', w.expires_at) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-       LIMIT 1`,
+         AND (w.expires_at IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', w.expires_at) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))`,
     )
     .bind(ctx.invite.id, ctx.wedding.id, ctx.guest.id, ctx.revision.id)
-    .first<{ ok: number }>();
+    .all<{ event_id: string }>();
 
-  if (!stillValid) {
+  const finalAllowedEventIds = new Set(stillAllowedEventsRes.results.map((r) => r.event_id));
+  const finalAllowedEvents = ctx.allowedPublishedEvents.filter((e) =>
+    finalAllowedEventIds.has(e.id),
+  );
+
+  if (finalAllowedEvents.length === 0) {
     return null;
   }
 
@@ -165,7 +169,7 @@ export async function buildPublicInvitationDto(
       theme: ctx.snapshot.theme,
       couple: ctx.snapshot.couple,
       ...(ctx.snapshot.story ? { story: ctx.snapshot.story } : {}),
-      events: ctx.allowedPublishedEvents,
+      events: finalAllowedEvents,
       images: ctx.snapshot.images,
     },
     guest: {
@@ -173,7 +177,7 @@ export async function buildPublicInvitationDto(
       salutation: ctx.guest.salutation,
       partySizeLimit: ctx.guest.party_size_limit,
       rsvps: rsvpsRes.results
-        .filter((r) => allowedEventIdSet.has(r.event_id))
+        .filter((r) => finalAllowedEventIds.has(r.event_id))
         .map((r) => ({
           eventId: r.event_id,
           status: r.status,
