@@ -307,8 +307,14 @@ export const adminApi = {
       retentionDays?: number;
       status?: "draft" | "archived";
     },
+    opts?: { expectedSessionGen?: number; signal?: AbortSignal },
   ): Promise<{ wedding: unknown }> {
-    return apiRequest("PATCH", `/api/v1/admin/weddings/${encodeURIComponent(weddingId)}`, payload);
+    return apiRequest(
+      "PATCH",
+      `/api/v1/admin/weddings/${encodeURIComponent(weddingId)}`,
+      payload,
+      { expectedSessionGen: opts?.expectedSessionGen, signal: opts?.signal },
+    );
   },
 
   async upsertEvent(
@@ -345,12 +351,20 @@ export const adminApi = {
     );
   },
 
-  async publishWedding(weddingId: string): Promise<{
+  async publishWedding(
+    weddingId: string,
+    opts?: { expectedSessionGen?: number; signal?: AbortSignal },
+  ): Promise<{
     revision: { id: string; revisionNumber: number; publishedAt: string };
     firstPublishedAt: string;
     expiresAt: string;
   }> {
-    return apiRequest("POST", `/api/v1/admin/weddings/${encodeURIComponent(weddingId)}/publish`);
+    return apiRequest(
+      "POST",
+      `/api/v1/admin/weddings/${encodeURIComponent(weddingId)}/publish`,
+      undefined,
+      { expectedSessionGen: opts?.expectedSessionGen, signal: opts?.signal },
+    );
   },
 
   async updateExpiry(

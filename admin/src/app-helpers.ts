@@ -132,3 +132,69 @@ export async function executeCsvCommitGuarded<T>(
   if (!isContextStillValid()) return null;
   return { idempotencyKey: idemKey, result };
 }
+
+export interface SaveDraftOutcome {
+  ok: boolean;
+  savedDraftVersion: number;
+  hasNewerEdits: boolean;
+  abortedByContext?: boolean;
+}
+
+export type PublishGuardedOutcome<T> =
+  | { status: "published"; result: T }
+  | { status: "aborted_context" }
+  | { status: "save_failed" }
+  | { status: "newer_edits_pending" };
+
+/**
+ * Context-guarded Save -> Publish pipeline (Dot UI Polish P0 fix).
+ * - Captures sessionGeneration, weddingId, and draftVersion BEFORE any await.
+ * - If unsaved changes exist, saves that exact draft snapshot first and verifies
+ *   save succeeded, context is still unchanged (same session + same wedding),
+ *   and no newer user edits arrived while saving before calling `publishFn`.
+ * - NEVER invokes `publishFn` under a different session or different wedding.
+ */
+export async function executePublishWeddingGuarded<T>(
+  params: {
+    weddingId: string;
+    startSessionGen: number;
+    hasUnsavedChanges: boolean;
+  },
+  deps: {
+    isContextStillValid: () => boolean;
+    getDraftVersion: () => number;
+    saveDraft: (weddingId: string, expectedSessionGen: number) => Promise<SaveDraftOutcome>;
+    publishFn: (weddingId: string, expectedSessionGen: number) => Promise<T>;
+  },
+): Promise<PublishGuardedOutcome<T>> {
+  if (!deps.isContextStillValid()) {
+    return { status: "aborted_context" };
+  }
+
+  const versionBeforeSave = deps.getDraftVersion();
+
+  if (params.hasUnsavedChanges) {
+    const saveRes = await deps.saveDraft(params.weddingId, params.startSessionGen);
+    if (!deps.isContextStillValid() || saveRes.abortedByContext) {
+      return { status: "aborted_context" };
+    }
+    if (!saveRes.ok) {
+      return { status: "save_failed" };
+    }
+    if (saveRes.hasNewerEdits || deps.getDraftVersion() !== saveRes.savedDraftVersion) {
+      return { status: "newer_edits_pending" };
+    }
+  } else if (deps.getDraftVersion() !== versionBeforeSave) {
+    return { status: "newer_edits_pending" };
+  }
+
+  if (!deps.isContextStillValid()) {
+    return { status: "aborted_context" };
+  }
+
+  const result = await deps.publishFn(params.weddingId, params.startSessionGen);
+  if (!deps.isContextStillValid()) {
+    return { status: "aborted_context" };
+  }
+  return { status: "published", result };
+}

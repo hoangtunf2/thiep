@@ -4,6 +4,7 @@ import {
   aggregateDashboardMetrics,
   buildCsvPreviewBindingKey,
   executeCsvCommitGuarded,
+  executePublishWeddingGuarded,
   readCsvFileGuarded,
 } from "../src/app-helpers";
 import {
@@ -453,5 +454,140 @@ describe("Wedding Admin V1 — Round 1 Review Regressions (P0 & P1)", () => {
     expect(formatRoleVi("studio_admin")).toBe("Quản trị viên");
     expect(formatRoleVi("studio_editor")).toBe("Biên tập viên");
     expect(formatRoleVi("couple_viewer")).toBe("Chỉ xem");
+  });
+
+  it("UI Polish P0: logout/relogin during save NEVER calls publishWedding(A) under Session #2", async () => {
+    setApiBaseUrl("https://wedding-core-preview.wedding-core.workers.dev");
+    const gen1 = sessionStore.setSession("sess-1-pub", "2027-01-01T00:00:00Z");
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    let activeWedding = "wed_A";
+    const draftVersion = 1;
+
+    let resolveSave!: () => void;
+    const saveDraft = vi.fn(
+      () =>
+        new Promise<{ ok: boolean; savedDraftVersion: number; hasNewerEdits: boolean }>((r) => {
+          resolveSave = () => r({ ok: true, savedDraftVersion: draftVersion, hasNewerEdits: false });
+        }),
+    );
+    const publishSpy = vi.fn(async (wid: string, expectedSessionGen: number) =>
+      adminApi.publishWedding(wid, { expectedSessionGen }),
+    );
+
+    const task = executePublishWeddingGuarded(
+      { weddingId: "wed_A", startSessionGen: gen1, hasUnsavedChanges: true },
+      {
+        isContextStillValid: () =>
+          sessionStore.getGeneration() === gen1 && activeWedding === "wed_A",
+        getDraftVersion: () => draftVersion,
+        saveDraft,
+        publishFn: publishSpy,
+      },
+    );
+
+    // While saving A, user logs out and logs into Session #2 and opens B!
+    sessionStore.clear();
+    sessionStore.setSession("sess-2-pub", "2027-01-02T00:00:00Z");
+    activeWedding = "wed_B";
+    resolveSave();
+
+    const outcome = await task;
+    expect(outcome.status).toBe("aborted_context");
+    expect(publishSpy).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Direct API guard also blocks stale expectedSessionGen with 0 fetch calls
+    await expect(
+      adminApi.publishWedding("wed_A", { expectedSessionGen: gen1 }),
+    ).rejects.toMatchObject({ isAborted: true });
+    await expect(
+      adminApi.patchWedding("wed_A", { title: "Stale" }, { expectedSessionGen: gen1 }),
+    ).rejects.toMatchObject({ isAborted: true });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    fetchMock.mockRestore();
+    sessionStore.clear();
+  });
+
+  it("UI Polish P0: switching wedding A->B, save failure, or newer user edits during save blocks publishWedding", async () => {
+    const gen1 = sessionStore.setSession("sess-p0-cases", "2027-01-01T00:00:00Z");
+
+    // Case 1: Wedding switches A -> B while saving
+    let activeWedding = "wed_A";
+    let resolveSave1!: () => void;
+    const pub1 = vi.fn();
+    const t1 = executePublishWeddingGuarded(
+      { weddingId: "wed_A", startSessionGen: gen1, hasUnsavedChanges: true },
+      {
+        isContextStillValid: () =>
+          sessionStore.getGeneration() === gen1 && activeWedding === "wed_A",
+        getDraftVersion: () => 1,
+        saveDraft: () =>
+          new Promise((r) => {
+            resolveSave1 = () => r({ ok: true, savedDraftVersion: 1, hasNewerEdits: false });
+          }),
+        publishFn: pub1,
+      },
+    );
+    activeWedding = "wed_B";
+    resolveSave1();
+    expect((await t1).status).toBe("aborted_context");
+    expect(pub1).not.toHaveBeenCalled();
+
+    // Case 2: Save fails -> NEVER calls publish
+    activeWedding = "wed_A";
+    const pub2 = vi.fn();
+    const res2 = await executePublishWeddingGuarded(
+      { weddingId: "wed_A", startSessionGen: gen1, hasUnsavedChanges: true },
+      {
+        isContextStillValid: () =>
+          sessionStore.getGeneration() === gen1 && activeWedding === "wed_A",
+        getDraftVersion: () => 2,
+        saveDraft: async () => ({ ok: false, savedDraftVersion: 2, hasNewerEdits: false }),
+        publishFn: pub2,
+      },
+    );
+    expect(res2.status).toBe("save_failed");
+    expect(pub2).not.toHaveBeenCalled();
+
+    // Case 3: User types newer edits while saving -> does NOT publish stale draft & preserves dirty edits
+    let draftVersion = 3;
+    let resolveSave3!: () => void;
+    const pub3 = vi.fn();
+    const t3 = executePublishWeddingGuarded(
+      { weddingId: "wed_A", startSessionGen: gen1, hasUnsavedChanges: true },
+      {
+        isContextStillValid: () =>
+          sessionStore.getGeneration() === gen1 && activeWedding === "wed_A",
+        getDraftVersion: () => draftVersion,
+        saveDraft: () =>
+          new Promise((r) => {
+            resolveSave3 = () =>
+              r({ ok: true, savedDraftVersion: 3, hasNewerEdits: draftVersion !== 3 });
+          }),
+        publishFn: pub3,
+      },
+    );
+    draftVersion = 4; // User typed while save was in flight!
+    resolveSave3();
+    expect((await t3).status).toBe("newer_edits_pending");
+    expect(pub3).not.toHaveBeenCalled();
+
+    // Case 4: Clean save with unchanged context & version -> publishes with exact startSessionGen
+    const pub4 = vi.fn(async () => ({ expiresAt: "2027-01-20T00:00:00Z" }));
+    const res4 = await executePublishWeddingGuarded(
+      { weddingId: "wed_A", startSessionGen: gen1, hasUnsavedChanges: true },
+      {
+        isContextStillValid: () =>
+          sessionStore.getGeneration() === gen1 && activeWedding === "wed_A",
+        getDraftVersion: () => draftVersion,
+        saveDraft: async () => ({ ok: true, savedDraftVersion: draftVersion, hasNewerEdits: false }),
+        publishFn: pub4,
+      },
+    );
+    expect(res4.status).toBe("published");
+    expect(pub4).toHaveBeenCalledWith("wed_A", gen1);
+
+    sessionStore.clear();
   });
 });

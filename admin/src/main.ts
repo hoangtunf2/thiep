@@ -5,8 +5,10 @@ import {
   aggregateDashboardMetrics,
   buildCsvPreviewBindingKey,
   executeCsvCommitGuarded,
+  executePublishWeddingGuarded,
   readCsvFileGuarded,
   type DashboardMetricsResult,
+  type SaveDraftOutcome,
 } from "./app-helpers";
 import {
   buildGoogleMapsUrl,
@@ -110,7 +112,9 @@ interface AppState {
   detailError: string | null;
   editDraft: EditWeddingDraft | null;
   hasUnsavedChanges: boolean;
+  draftMutationVersion: number;
   savingDraft: boolean;
+  publishingWedding: boolean;
 
   // Expiry tab live preview state
   extendDaysDraft: number;
@@ -129,6 +133,7 @@ interface AppState {
   rsvpsPage: number;
   wishesData: WishesResponse | null;
   wishesPage: number;
+  responsesGuestTotal: number | null;
   responseSubTab: ResponseSubTab;
   exportTypeSelected: "guests" | "rsvps" | "wishes";
   responsesLoading: boolean;
@@ -237,7 +242,9 @@ function initialState(): AppState {
     detailError: null,
     editDraft: null,
     hasUnsavedChanges: false,
+    draftMutationVersion: 0,
     savingDraft: false,
+    publishingWedding: false,
 
     extendDaysDraft: 7,
     exactVnDatetimeDraft: "",
@@ -255,6 +262,7 @@ function initialState(): AppState {
     rsvpsPage: 1,
     wishesData: null,
     wishesPage: 1,
+    responsesGuestTotal: null,
     responseSubTab: "attending",
     exportTypeSelected: "rsvps",
     responsesLoading: false,
@@ -308,7 +316,9 @@ function resetWeddingScopedState(): void {
   state.detailError = null;
   state.editDraft = null;
   state.hasUnsavedChanges = false;
+  state.draftMutationVersion += 1;
   state.savingDraft = false;
+  state.publishingWedding = false;
   state.extendDaysDraft = 7;
   state.exactVnDatetimeDraft = "";
   state.confirmShortenChecked = false;
@@ -321,6 +331,7 @@ function resetWeddingScopedState(): void {
   state.rsvpsPage = 1;
   state.wishesData = null;
   state.wishesPage = 1;
+  state.responsesGuestTotal = null;
   state.responseSubTab = "attending";
   state.responsesLoading = false;
   state.csvText = "";
@@ -514,13 +525,15 @@ async function loadTabData(weddingId: string, tab: DetailTab): Promise<void> {
     state.responsesLoading = true;
     render();
     try {
-      const [r, w] = await Promise.all([
-        adminApi.listRsvps(weddingId, state.rsvpsPage, 50, signal),
-        adminApi.listWishes(weddingId, state.wishesPage, 50, signal),
+      const [r, w, g] = await Promise.all([
+        adminApi.listRsvps(weddingId, state.rsvpsPage, 25, signal),
+        adminApi.listWishes(weddingId, state.wishesPage, 25, signal),
+        adminApi.listGuests(weddingId, 1, 1, signal),
       ]);
       if (isStale()) return;
       state.rsvpsData = r;
       state.wishesData = w;
+      state.responsesGuestTotal = g.total;
     } catch (err) {
       if (isStale() || (err instanceof ApiError && err.isAborted)) return;
       showToast("err", formatApiErrorVi(err));
@@ -623,7 +636,6 @@ function renderLogin(): string {
 
 function renderSidebar(): string {
   const u = state.user!;
-  const canCreate = u.role !== "couple_viewer";
   return `
     <aside class="sidebar" aria-label="Điều hướng chính">
       <button type="button" class="sidebar-brand" id="nav-brand" title="Về Tổng quan">
@@ -633,14 +645,6 @@ function renderSidebar(): string {
           <div class="brand-sub">Studio Console</div>
         </div>
       </button>
-
-      ${
-        canCreate
-          ? `<button type="button" class="btn btn-primary" id="btn-side-create" style="width:100%;margin-bottom:14px">
-              ${icons.plus()} <span>Tạo thiệp</span>
-            </button>`
-          : ""
-      }
 
       <nav class="sidebar-nav">
         <div class="nav-section-label">Danh mục</div>
@@ -674,22 +678,25 @@ function renderSidebar(): string {
 
 function renderTopbar(): string {
   const u = state.user!;
-  const heading =
-    state.view === "users"
-      ? "Tạo tài khoản"
-      : state.view === "detail" && state.detail
-        ? state.detail.wedding.title
-        : "Tổng quan";
+  const isDetail = state.view === "detail" && state.detail;
+  const heading = state.view === "users" ? "Tạo tài khoản" : "Tổng quan";
 
   return `
     <header class="topbar">
       <div class="topbar-title-group">
         ${
-          state.view === "detail"
-            ? `<button type="button" class="btn btn-sm" id="btn-back-dashboard">${icons.arrowLeft()} <span>Thiệp cưới</span></button>`
-            : ""
+          isDetail
+            ? `
+              <nav class="breadcrumb" aria-label="Đường dẫn">
+                <button type="button" class="breadcrumb-link" id="btn-back-dashboard">
+                  ${icons.arrowLeft()} <span>Thiệp cưới</span>
+                </button>
+                <span class="breadcrumb-sep">/</span>
+                <span class="breadcrumb-current">${esc(state.detail!.wedding.title)}</span>
+              </nav>
+            `
+            : `<h1 class="topbar-heading">${esc(heading)}</h1>`
         }
-        <h1 class="topbar-heading">${esc(heading)}</h1>
         <span class="env-pill">${icons.sparkles()} Thử nghiệm — chưa gửi thật</span>
       </div>
       <div class="topbar-right">
@@ -738,38 +745,38 @@ function renderDashboard(): string {
         : `Trên ${m.countedWeddings} thiệp đang lưu`;
 
   return `
-    <div class="kpi-grid">
-      <div class="kpi-card">
-        <div class="kpi-head">
-          <div class="kpi-label">Thiệp đang hoạt động</div>
-          <span class="kpi-icon">${icons.rings(16)}</span>
+    <div class="kpi-strip" aria-label="Tổng quan nhanh">
+      <div class="kpi-cell">
+        <div class="kpi-cell-head">
+          <span class="kpi-cell-label">Đang hoạt động</span>
+          <span class="kpi-cell-icon">${icons.rings(16)}</span>
         </div>
-        <div class="kpi-value">${activeCount}</div>
-        <div class="kpi-sub">${state.weddings.length} tổng số · ${draftCount} bản nháp</div>
+        <div class="kpi-cell-val">${activeCount}</div>
+        <div class="kpi-cell-sub">${state.weddings.length} thiệp · ${draftCount} nháp</div>
       </div>
-      <div class="kpi-card ${expiringCount > 0 ? "kpi-warn" : ""}">
-        <div class="kpi-head">
-          <div class="kpi-label">Sắp hết hạn</div>
-          <span class="kpi-icon">${icons.clock()}</span>
+      <button type="button" class="kpi-cell kpi-cell-btn ${expiringCount > 0 ? "kpi-warn" : ""}" id="btn-kpi-expiring" title="Lọc nhanh thiệp sắp hết hạn">
+        <div class="kpi-cell-head">
+          <span class="kpi-cell-label">Sắp hết hạn</span>
+          <span class="kpi-cell-icon">${icons.clock()}</span>
         </div>
-        <div class="kpi-value">${expiringCount}</div>
-        <div class="kpi-sub">Còn ≤ 3 ngày hoặc chờ dọn</div>
+        <div class="kpi-cell-val">${expiringCount}</div>
+        <div class="kpi-cell-sub">Còn ≤ 3 ngày · Bấm để lọc</div>
+      </button>
+      <div class="kpi-cell">
+        <div class="kpi-cell-head">
+          <span class="kpi-cell-label">Khách mời</span>
+          <span class="kpi-cell-icon">${icons.users()}</span>
+        </div>
+        <div class="kpi-cell-val">${esc(guestsValueText)}</div>
+        <div class="kpi-cell-sub">${esc(metricScopeSub)}</div>
       </div>
-      <div class="kpi-card">
-        <div class="kpi-head">
-          <div class="kpi-label">Khách mời</div>
-          <span class="kpi-icon">${icons.users()}</span>
+      <div class="kpi-cell">
+        <div class="kpi-cell-head">
+          <span class="kpi-cell-label">Xác nhận tham dự</span>
+          <span class="kpi-cell-icon">${icons.heart()}</span>
         </div>
-        <div class="kpi-value" style="${m.status === "error" ? "font-size:18px;color:var(--danger)" : ""}">${esc(guestsValueText)}</div>
-        <div class="kpi-sub">${esc(metricScopeSub)}</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-head">
-          <div class="kpi-label">Phản hồi tham dự</div>
-          <span class="kpi-icon">${icons.heart()}</span>
-        </div>
-        <div class="kpi-value" style="${m.status === "error" ? "font-size:18px;color:var(--danger)" : ""}">${esc(rsvpsValueText)}</div>
-        <div class="kpi-sub">${esc(metricScopeSub)}</div>
+        <div class="kpi-cell-val">${esc(rsvpsValueText)}</div>
+        <div class="kpi-cell-sub">${esc(metricScopeSub)}</div>
       </div>
     </div>
 
@@ -1324,40 +1331,44 @@ function renderGuestsTab(detail: WeddingDetailResponse, locked: boolean, canWrit
 
   return `
     <div class="card">
-      <h3>Nhập danh sách khách hàng loạt (3 bước)</h3>
-      <div class="stepper">
-        <div class="step-card ${step1Done ? "done" : "active"}">
-          <div class="step-num">Bước 1</div>
-          <div class="step-title">Tải danh sách</div>
-        </div>
-        <div class="step-card ${step2Done ? "done" : step1Done ? "active" : ""}">
-          <div class="step-num">Bước 2</div>
-          <div class="step-title">Kiểm tra danh sách</div>
-        </div>
-        <div class="step-card ${step3Done ? "done" : step2Done ? "active" : ""}">
-          <div class="step-num">Bước 3</div>
-          <div class="step-title">Xác nhận tạo link</div>
-        </div>
+      <h3>Nhập danh sách khách hàng loạt</h3>
+      <div class="stepper-compact" aria-label="Tiến trình nhập khách">
+        <span class="step-pill ${step1Done ? "done" : "active"}">
+          <span class="step-pill-num">1</span> Tải danh sách
+        </span>
+        <span class="step-arrow">→</span>
+        <span class="step-pill ${step2Done ? "done" : step1Done ? "active" : ""}">
+          <span class="step-pill-num">2</span> Kiểm tra danh sách
+        </span>
+        <span class="step-arrow">→</span>
+        <span class="step-pill ${step3Done ? "done" : step2Done ? "active" : ""}">
+          <span class="step-pill-num">3</span> Xác nhận tạo link
+        </span>
       </div>
 
       <div class="actions-row" style="margin-bottom:12px">
-        <label class="btn btn-navy file-label-btn">
+        <label class="btn ${!step1Done ? "btn-primary" : ""} file-label-btn">
           ${icons.upload()} <span>Chọn file CSV từ máy</span>
           <input id="csv-file-input" class="sr-file-input" type="file" accept=".csv,text/csv" ${dis} />
         </label>
         <button type="button" class="btn" id="btn-download-sample-csv">${icons.download()} <span>Tải file CSV mẫu</span></button>
         <button type="button" class="btn" id="btn-fill-sample-csv" ${dis}>Dùng 3 khách mẫu thử</button>
+        ${
+          step1Done && !previewIsFresh
+            ? `<button type="button" class="btn btn-primary" id="btn-csv-preview" ${dis || state.csvLoading ? "disabled" : ""}>
+                ${state.csvLoading ? "Đang kiểm tra..." : "Kiểm tra danh sách"}
+              </button>`
+            : ""
+        }
+        ${
+          previewIsFresh
+            ? `<button type="button" class="btn btn-primary" id="btn-csv-commit" ${dis || state.csvLoading ? "disabled" : ""}>
+                ${state.csvLoading ? "Đang tạo link..." : "Xác nhận tạo link mời"}
+              </button>`
+            : ""
+        }
       </div>
       ${state.csvFileName ? `<div class="muted" style="margin-bottom:10px">Đã chọn file: <strong>${esc(state.csvFileName)}</strong></div>` : ""}
-
-      <div class="actions-row" style="margin-bottom:12px">
-        <button type="button" class="btn btn-navy" id="btn-csv-preview" ${dis || !step1Done || state.csvLoading ? "disabled" : ""}>
-          Kiểm tra danh sách
-        </button>
-        <button type="button" class="btn btn-primary" id="btn-csv-commit" ${dis || state.csvLoading || !previewIsFresh ? "disabled" : ""}>
-          Xác nhận tạo link mời
-        </button>
-      </div>
 
       ${
         state.csvPreview && state.csvPreviewBoundKey === expectedBindKey
@@ -1594,12 +1605,20 @@ function renderResponsesTab(): string {
   if (state.responsesLoading) {
     return `<div class="card"><div class="loading-box"><div class="spinner"></div><span>Đang tải danh sách phản hồi...</span></div></div>`;
   }
-  const allRsvps = state.rsvpsData?.rsvps ?? [];
-  const allWishes = state.wishesData?.wishes ?? [];
+  const rData = state.rsvpsData;
+  const wData = state.wishesData;
+  const allRsvps = rData?.rsvps ?? [];
+  const allWishes = wData?.wishes ?? [];
   const attendingList = allRsvps.filter((r) => r.status === "attending");
   const declinedList = allRsvps.filter((r) => r.status === "declined");
   const maybeList = allRsvps.filter((r) => r.status === "maybe");
   const totalAttendingPeople = attendingList.reduce((acc, r) => acc + r.partySize, 0);
+  const totalRsvpCount = rData?.total ?? allRsvps.length;
+  const totalGuests = state.responsesGuestTotal;
+  const pendingCount = totalGuests !== null ? Math.max(0, totalGuests - totalRsvpCount) : null;
+
+  const rsvpTotalPages = Math.max(1, Math.ceil((rData?.total ?? 0) / (rData?.limit ?? 25)));
+  const wishTotalPages = Math.max(1, Math.ceil((wData?.total ?? 0) / (wData?.limit ?? 25)));
 
   return `
     <div class="card">
@@ -1611,30 +1630,35 @@ function renderResponsesTab(): string {
             <option value="guests" ${state.exportTypeSelected === "guests" ? "selected" : ""}>Danh sách khách mời</option>
             <option value="wishes" ${state.exportTypeSelected === "wishes" ? "selected" : ""}>Danh sách lời chúc</option>
           </select>
-          <button class="btn btn-navy" id="btn-export-selected">${icons.download()} <span>Xuất danh sách</span></button>
+          <button class="btn" id="btn-export-selected">${icons.download()} <span>Xuất danh sách</span></button>
         </div>
       </div>
 
-      <div class="kpi-grid" style="grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:16px">
-        <div class="kpi-card">
-          <div class="kpi-label">Tham dự</div>
-          <div class="kpi-value">${attendingList.length}</div>
-          <div class="kpi-sub">Tổng ${totalAttendingPeople} người dự tiệc</div>
+      <div class="kpi-strip kpi-strip-5">
+        <div class="kpi-cell">
+          <div class="kpi-cell-label">Tham dự</div>
+          <div class="kpi-cell-val">${attendingList.length} khách</div>
+          <div class="kpi-cell-sub">${totalAttendingPeople} người dự tiệc</div>
         </div>
-        <div class="kpi-card">
-          <div class="kpi-label">Không tham dự</div>
-          <div class="kpi-value">${declinedList.length}</div>
-          <div class="kpi-sub">Đã báo vắng</div>
+        <div class="kpi-cell">
+          <div class="kpi-cell-label">Không tham dự</div>
+          <div class="kpi-cell-val">${declinedList.length} khách</div>
+          <div class="kpi-cell-sub">Đã báo vắng</div>
         </div>
-        <div class="kpi-card">
-          <div class="kpi-label">Chưa chắc chắn</div>
-          <div class="kpi-value">${maybeList.length}</div>
-          <div class="kpi-sub">Cần liên hệ lại</div>
+        <div class="kpi-cell">
+          <div class="kpi-cell-label">Chưa chắc</div>
+          <div class="kpi-cell-val">${maybeList.length} khách</div>
+          <div class="kpi-cell-sub">Cần liên hệ lại</div>
         </div>
-        <div class="kpi-card">
-          <div class="kpi-label">Lời chúc</div>
-          <div class="kpi-value">${state.wishesData?.total ?? 0}</div>
-          <div class="kpi-sub">Lời chúc gửi cặp đôi</div>
+        <div class="kpi-cell">
+          <div class="kpi-cell-label">Chờ trả lời</div>
+          <div class="kpi-cell-val">${pendingCount !== null ? `${pendingCount} khách` : "—"}</div>
+          <div class="kpi-cell-sub">${totalGuests !== null ? `Trên ${totalGuests} khách mời` : "Chưa có tổng khách"}</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="kpi-cell-label">Lời chúc</div>
+          <div class="kpi-cell-val">${wData?.total ?? 0}</div>
+          <div class="kpi-cell-sub">Lời chúc gửi cặp đôi</div>
         </div>
       </div>
 
@@ -1642,7 +1666,7 @@ function renderResponsesTab(): string {
         <button class="subtab-btn ${state.responseSubTab === "attending" ? "active" : ""}" data-resp-subtab="attending">Tham dự (${attendingList.length})</button>
         <button class="subtab-btn ${state.responseSubTab === "declined" ? "active" : ""}" data-resp-subtab="declined">Không tham dự (${declinedList.length})</button>
         <button class="subtab-btn ${state.responseSubTab === "maybe" ? "active" : ""}" data-resp-subtab="maybe">Chưa chắc (${maybeList.length})</button>
-        <button class="subtab-btn ${state.responseSubTab === "wishes" ? "active" : ""}" data-resp-subtab="wishes">Lời chúc (${state.wishesData?.total ?? 0})</button>
+        <button class="subtab-btn ${state.responseSubTab === "wishes" ? "active" : ""}" data-resp-subtab="wishes">Lời chúc (${wData?.total ?? 0})</button>
       </div>
 
       ${
@@ -1668,6 +1692,13 @@ function renderResponsesTab(): string {
                   </tbody>
                 </table>
               </div>
+              <div class="pagination-bar">
+                <span>Trang ${state.wishesPage} / ${wishTotalPages} (${wData?.total ?? 0} lời chúc)</span>
+                <div class="actions-row">
+                  <button type="button" class="btn btn-sm" id="btn-wishes-prev" ${state.wishesPage <= 1 ? "disabled" : ""}>← Trang trước</button>
+                  <button type="button" class="btn btn-sm" id="btn-wishes-next" ${state.wishesPage >= wishTotalPages ? "disabled" : ""}>Trang sau →</button>
+                </div>
+              </div>
             `
           : (() => {
               const rows =
@@ -1677,7 +1708,7 @@ function renderResponsesTab(): string {
                     ? declinedList
                     : maybeList;
               if (rows.length === 0) {
-                return `<div class="empty-state">Chưa có khách nào trong mục này.</div>`;
+                return `<div class="empty-state">Chưa có khách nào trong mục này trên trang ${state.rsvpsPage}.</div>`;
               }
               return `
                 <div class="table-wrap">
@@ -1690,7 +1721,7 @@ function renderResponsesTab(): string {
                             <tr>
                               <td><strong>${esc(r.guestDisplayName)}</strong></td>
                               <td>${esc(r.eventTitle)}</td>
-                              <td>${r.partySize}</td>
+                              <td>${r.partySize} người</td>
                               <td>${esc(r.note ?? "—")}</td>
                               <td>${esc(formatVnDatetime(r.updatedAt))}</td>
                             </tr>
@@ -1699,6 +1730,13 @@ function renderResponsesTab(): string {
                         .join("")}
                     </tbody>
                   </table>
+                </div>
+                <div class="pagination-bar">
+                  <span>Trang ${state.rsvpsPage} / ${rsvpTotalPages} (tổng ${rData?.total ?? 0} lượt phản hồi)</span>
+                  <div class="actions-row">
+                    <button type="button" class="btn btn-sm" id="btn-rsvps-prev" ${state.rsvpsPage <= 1 ? "disabled" : ""}>← Trang trước</button>
+                    <button type="button" class="btn btn-sm" id="btn-rsvps-next" ${state.rsvpsPage >= rsvpTotalPages ? "disabled" : ""}>Trang sau →</button>
+                  </div>
                 </div>
               `;
             })()
@@ -1724,37 +1762,36 @@ function renderDetailView(): string {
   const badge = lifecycleBadge(w.lifecycleState);
   const locked = isWeddingLockedForEdit(w.lifecycleState);
   const canWrite = state.user?.role !== "couple_viewer";
+  const busy = state.savingDraft || state.publishingWedding;
   const dis = locked || !canWrite ? "disabled" : "";
 
   return `
-    <div class="card">
-      <div class="toolbar" style="margin-bottom:0">
-        <div>
-          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-            <h2 style="margin:0">${esc(w.brideName)} &amp; ${esc(w.groomName)}</h2>
-            <span class="badge ${badge.cls}">${esc(badge.label)}</span>
-            ${state.hasUnsavedChanges ? `<span class="unsaved-pill">Có thay đổi chưa lưu</span>` : ""}
-          </div>
-          <div class="muted" style="margin-top:4px">${esc(w.title)} · ${esc(formatRemaining(w.remainingSeconds))}</div>
-        </div>
-        <div class="actions-row">
-          <button class="btn btn-navy" id="btn-header-save" ${dis || state.savingDraft ? "disabled" : ""}>
-            ${state.savingDraft ? "Đang lưu..." : "Lưu nháp"}
-          </button>
-          <button class="btn" id="btn-preview-dto">${icons.eye()} <span>Xem trước</span></button>
-          <button class="btn btn-primary" id="btn-publish-wedding" ${dis}>
-            ${icons.send()} <span>${w.firstPublishedAt ? "Cập nhật phát hành" : "Phát hành"}</span>
-          </button>
+    <div class="detail-header">
+      <div>
+        <h1 class="detail-header-title">${esc(w.brideName)} &amp; ${esc(w.groomName)}</h1>
+        <div class="detail-header-meta">
+          <span class="badge ${badge.cls}">${esc(badge.label)}</span>
+          <span>${esc(formatRemaining(w.remainingSeconds))}</span>
+          ${state.hasUnsavedChanges ? `<span class="unsaved-pill">Có thay đổi chưa lưu</span>` : ""}
         </div>
       </div>
-      ${
-        locked
-          ? `<div class="banner banner-danger" style="margin-top:12px;margin-bottom:0">
-              Thiệp đang ở trạng thái <strong>${esc(badge.label)}</strong>. Các thao tác chỉnh sửa, phát hành và gia hạn đã được khóa.
-            </div>`
-          : ""
-      }
+      <div class="actions-row">
+        <button class="btn" id="btn-header-save" ${dis || busy ? "disabled" : ""}>
+          ${state.savingDraft ? "Đang lưu..." : "Lưu nháp"}
+        </button>
+        <button class="btn" id="btn-preview-dto" ${busy ? "disabled" : ""}>${icons.eye()} <span>Xem trước dữ liệu</span></button>
+        <button class="btn btn-primary" id="btn-publish-wedding" ${dis || busy ? "disabled" : ""}>
+          ${icons.send()} <span>${state.publishingWedding ? "Đang phát hành..." : w.firstPublishedAt ? "Cập nhật phát hành" : "Phát hành"}</span>
+        </button>
+      </div>
     </div>
+    ${
+      locked
+        ? `<div class="banner banner-danger">
+            Thiệp đang ở trạng thái <strong>${esc(badge.label)}</strong>. Các thao tác chỉnh sửa, phát hành và gia hạn đã được khóa.
+          </div>`
+        : ""
+    }
 
     <nav class="tabs" aria-label="Danh mục chỉnh sửa thiệp">
       <button class="tab-btn ${state.detailTab === "couple" ? "active" : ""}" data-tab="couple">${icons.rings(15)} <span>Thông tin cặp đôi</span></button>
@@ -1917,38 +1954,68 @@ function bindLoginEvents(): void {
   });
 }
 
-async function saveCurrentWeddingDraft(): Promise<void> {
+async function saveCurrentWeddingDraft(opts?: {
+  expectedSessionGen?: number;
+  skipReload?: boolean;
+}): Promise<SaveDraftOutcome> {
   const wid = state.selectedWeddingId;
   const d = state.editDraft;
-  if (!wid || !d || state.savingDraft) return;
-  const reqSessionGen = sessionStore.getGeneration();
+  const startDraftVersion = state.draftMutationVersion;
+  if (!wid || !d || state.savingDraft) {
+    return { ok: false, savedDraftVersion: startDraftVersion, hasNewerEdits: false, abortedByContext: true };
+  }
+  const reqSessionGen = opts?.expectedSessionGen ?? sessionStore.getGeneration();
+  const payload = {
+    title: d.title.trim(),
+    timezone: d.timezone.trim(),
+    brideName: d.brideName.trim(),
+    groomName: d.groomName.trim(),
+    templateId: d.templateId.trim(),
+    theme: { accent: d.accent.trim(), background: d.background.trim() },
+    draftContent: {
+      brideParents: d.brideParents.trim(),
+      groomParents: d.groomParents.trim(),
+      story: d.story.trim(),
+      publicGuestbook: d.publicGuestbook,
+    },
+  };
   state.savingDraft = true;
   render();
   try {
-    await adminApi.patchWedding(wid, {
-      title: d.title.trim(),
-      timezone: d.timezone.trim(),
-      brideName: d.brideName.trim(),
-      groomName: d.groomName.trim(),
-      templateId: d.templateId.trim(),
-      theme: { accent: d.accent.trim(), background: d.background.trim() },
-      draftContent: {
-        brideParents: d.brideParents.trim(),
-        groomParents: d.groomParents.trim(),
-        story: d.story.trim(),
-        publicGuestbook: d.publicGuestbook,
-      },
-    });
-    if (reqSessionGen !== sessionStore.getGeneration() || state.selectedWeddingId !== wid) return;
-    state.hasUnsavedChanges = false;
+    await adminApi.patchWedding(wid, payload, { expectedSessionGen: reqSessionGen });
+    if (reqSessionGen !== sessionStore.getGeneration() || state.selectedWeddingId !== wid) {
+      return { ok: false, savedDraftVersion: startDraftVersion, hasNewerEdits: false, abortedByContext: true };
+    }
+    const hasNewerEdits = state.draftMutationVersion !== startDraftVersion;
     state.savingDraft = false;
-    showToast("ok", "Đã lưu bản nháp thành công!");
-    await openWeddingDetail(wid, state.detailTab);
+    if (!hasNewerEdits) {
+      state.hasUnsavedChanges = false;
+    }
+    if (!opts?.skipReload) {
+      showToast(
+        "ok",
+        hasNewerEdits
+          ? "Đã lưu bản trước đó; bạn vẫn còn thay đổi mới chưa lưu."
+          : "Đã lưu bản nháp thành công!",
+      );
+      if (!hasNewerEdits) {
+        await openWeddingDetail(wid, state.detailTab);
+      } else {
+        render();
+      }
+    }
+    return { ok: true, savedDraftVersion: startDraftVersion, hasNewerEdits };
   } catch (err) {
-    if (reqSessionGen !== sessionStore.getGeneration()) return;
+    if (err instanceof ApiError && err.isAborted) {
+      return { ok: false, savedDraftVersion: startDraftVersion, hasNewerEdits: false, abortedByContext: true };
+    }
+    if (reqSessionGen !== sessionStore.getGeneration() || state.selectedWeddingId !== wid) {
+      return { ok: false, savedDraftVersion: startDraftVersion, hasNewerEdits: false, abortedByContext: true };
+    }
     state.savingDraft = false;
     showToast("err", formatApiErrorVi(err));
     render();
+    return { ok: false, savedDraftVersion: startDraftVersion, hasNewerEdits: false };
   }
 }
 
@@ -2230,32 +2297,60 @@ function bindAppEvents(): void {
   });
 
   document.getElementById("btn-publish-wedding")?.addEventListener("click", async () => {
-    if (!wid) return;
-    if (state.hasUnsavedChanges) {
-      await saveCurrentWeddingDraft();
-      if (state.hasUnsavedChanges) return;
-    }
-    const reqSessionGen = sessionStore.getGeneration();
+    if (!wid || state.publishingWedding || state.savingDraft) return;
+    // Capture session + wedding context BEFORE any await (Dot UI Polish P0 fix)
+    const startSessionGen = sessionStore.getGeneration();
     const targetWid = wid;
+    const isContextStillValid = () =>
+      sessionStore.getGeneration() === startSessionGen && state.selectedWeddingId === targetWid;
+
+    state.publishingWedding = true;
+    render();
     try {
-      const res = await adminApi.publishWedding(targetWid);
-      if (reqSessionGen !== sessionStore.getGeneration() || state.selectedWeddingId !== targetWid) return;
-      showToast("ok", `Đã phát hành thiệp (hạn sử dụng tới ${formatVnDatetime(res.expiresAt)})`);
-      await openWeddingDetail(targetWid, state.detailTab);
+      const outcome = await executePublishWeddingGuarded(
+        {
+          weddingId: targetWid,
+          startSessionGen,
+          hasUnsavedChanges: state.hasUnsavedChanges,
+        },
+        {
+          isContextStillValid,
+          getDraftVersion: () => state.draftMutationVersion,
+          saveDraft: (_w, expectedGen) =>
+            saveCurrentWeddingDraft({ expectedSessionGen: expectedGen, skipReload: true }),
+          publishFn: (wId, expectedGen) =>
+            adminApi.publishWedding(wId, { expectedSessionGen: expectedGen }),
+        },
+      );
+      if (!isContextStillValid()) return;
+      state.publishingWedding = false;
+      if (outcome.status === "published") {
+        showToast("ok", `Đã phát hành thiệp (hạn sử dụng tới ${formatVnDatetime(outcome.result.expiresAt)})`);
+        await openWeddingDetail(targetWid, state.detailTab);
+      } else if (outcome.status === "newer_edits_pending") {
+        showToast("err", "Phát hiện chỉnh sửa mới trong lúc đang lưu. Vui lòng kiểm tra rồi bấm Phát hành lại.");
+        render();
+      } else {
+        render();
+      }
     } catch (err) {
-      if (reqSessionGen !== sessionStore.getGeneration()) return;
+      if (err instanceof ApiError && err.isAborted) return;
+      if (!isContextStillValid()) return;
+      state.publishingWedding = false;
       showToast("err", formatApiErrorVi(err));
+      render();
     }
   });
 
   // Couple form dirty tracking
   const markDirty = () => {
+    state.draftMutationVersion += 1;
     if (!state.hasUnsavedChanges) {
       state.hasUnsavedChanges = true;
-      const header = document.querySelector(".unsaved-pill");
-      if (!header) {
-        const h2 = document.querySelector(".card h2");
-        h2?.insertAdjacentHTML("afterend", `<span class="unsaved-pill">Có thay đổi chưa lưu</span>`);
+      const pill = document.querySelector(".unsaved-pill");
+      if (!pill) {
+        const meta = document.querySelector(".detail-header-meta");
+        meta?.insertAdjacentHTML("beforeend", `<span class="unsaved-pill">Có thay đổi chưa lưu</span>`);
       }
     }
   };
@@ -2420,6 +2515,9 @@ function bindAppEvents(): void {
     state.csvCommit = null;
     const commitBtn = document.getElementById("btn-csv-commit") as HTMLButtonElement | null;
     if (commitBtn) commitBtn.disabled = true;
+  });
+  csvArea?.addEventListener("change", () => {
+    render();
   });
   const csvStrat = document.getElementById("csv-strategy") as HTMLSelectElement | null;
   csvStrat?.addEventListener("change", () => {
@@ -2809,12 +2907,42 @@ function bindAppEvents(): void {
     });
   });
 
-  // Responses sub-tabs & single export menu
+  // Quick filter for expiring soon from KPI strip
+  document.getElementById("btn-kpi-expiring")?.addEventListener("click", () => {
+    state.statusFilter = state.statusFilter === "expiring_soon" ? "all" : "expiring_soon";
+    render();
+  });
+
+  // Responses sub-tabs, real pagination & single export menu
   document.querySelectorAll<HTMLElement>("[data-resp-subtab]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.responseSubTab = btn.dataset.respSubtab as ResponseSubTab;
       render();
     });
+  });
+  document.getElementById("btn-rsvps-prev")?.addEventListener("click", () => {
+    if (wid && state.rsvpsPage > 1) {
+      state.rsvpsPage -= 1;
+      void loadTabData(wid, "responses");
+    }
+  });
+  document.getElementById("btn-rsvps-next")?.addEventListener("click", () => {
+    if (wid) {
+      state.rsvpsPage += 1;
+      void loadTabData(wid, "responses");
+    }
+  });
+  document.getElementById("btn-wishes-prev")?.addEventListener("click", () => {
+    if (wid && state.wishesPage > 1) {
+      state.wishesPage -= 1;
+      void loadTabData(wid, "responses");
+    }
+  });
+  document.getElementById("btn-wishes-next")?.addEventListener("click", () => {
+    if (wid) {
+      state.wishesPage += 1;
+      void loadTabData(wid, "responses");
+    }
   });
   const expSel = document.getElementById("export-type-select") as HTMLSelectElement | null;
   expSel?.addEventListener("change", () => {
