@@ -10,10 +10,14 @@ import {
   buildGoogleMapsUrl,
   esc,
   formatApiErrorVi,
+  formatRoleVi,
+  formatVnDateShort,
   isExampleTemplateUrl,
   isValidGoogleMapsUrl,
   isWeddingLockedForEdit,
+  isoToVnDatetimeLocal,
   slugify,
+  vnDatetimeLocalToIso,
 } from "../src/format";
 import type { WeddingListItem } from "../src/types";
 
@@ -427,5 +431,27 @@ describe("Wedding Admin V1 — Round 1 Review Regressions (P0 & P1)", () => {
     expect(await taskVisit1).toBeNull();
 
     sessionStore.clear();
+  });
+
+  it("UX Polish: converts UTC ISO <-> Vietnam datetime-local (+07:00) and formats Vietnamese role labels", () => {
+    expect(isoToVnDatetimeLocal("2027-01-15T11:30:00Z")).toBe("2027-01-15T18:30");
+    expect(isoToVnDatetimeLocal("2027-01-15T17:00:00Z")).toBe("2027-01-16T00:00");
+    expect(isoToVnDatetimeLocal(null)).toBe("");
+    expect(isoToVnDatetimeLocal("invalid-date")).toBe("");
+
+    expect(vnDatetimeLocalToIso("2027-01-15T18:30")).toBe("2027-01-15T18:30:00+07:00");
+    expect(vnDatetimeLocalToIso("2027-01-15T18:30:45")).toBe("2027-01-15T18:30:45+07:00");
+    expect(vnDatetimeLocalToIso("")).toBe("");
+
+    // Roundtrip check
+    const iso = vnDatetimeLocalToIso("2027-02-20T09:15");
+    expect(isoToVnDatetimeLocal(iso)).toBe("2027-02-20T09:15");
+
+    expect(formatVnDateShort("2027-01-15T11:30:00Z")).toContain("2027");
+    expect(formatVnDateShort(null)).toBe("Chưa đặt");
+
+    expect(formatRoleVi("studio_admin")).toBe("Quản trị viên");
+    expect(formatRoleVi("studio_editor")).toBe("Biên tập viên");
+    expect(formatRoleVi("couple_viewer")).toBe("Chỉ xem");
   });
 });

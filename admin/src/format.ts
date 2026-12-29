@@ -38,6 +38,66 @@ export function formatVnDatetime(iso: string | null | undefined): string {
   }).format(d);
 }
 
+export function formatVnDateShort(iso: string | null | undefined): string {
+  if (!iso) return "Chưa đặt";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return new Intl.DateTimeFormat("vi-VN", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  }).format(d);
+}
+
+/**
+ * Converts a UTC/offset ISO timestamp into `YYYY-MM-DDTHH:mm` in Vietnam time (UTC+7)
+ * for native `<input type="datetime-local">`.
+ */
+export function isoToVnDatetimeLocal(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return "";
+  const vn = new Date(ms + 7 * 3600 * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${vn.getUTCFullYear()}-${pad(vn.getUTCMonth() + 1)}-${pad(vn.getUTCDate())}T${pad(vn.getUTCHours())}:${pad(vn.getUTCMinutes())}`;
+}
+
+/**
+ * Converts `<input type="datetime-local">` value (`YYYY-MM-DDTHH:mm`) in Vietnam time
+ * into strict ISO-8601 with explicit `+07:00` offset expected by Core API.
+ */
+export function vnDatetimeLocalToIso(localVal: string): string {
+  const trimmed = localVal.trim();
+  if (!trimmed) return "";
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(trimmed)) {
+    return `${trimmed}:00+07:00`;
+  }
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(trimmed)) {
+    return `${trimmed}+07:00`;
+  }
+  return trimmed;
+}
+
+export function formatRoleVi(role: string): string {
+  switch (role) {
+    case "studio_admin":
+      return "Quản trị viên";
+    case "studio_editor":
+      return "Biên tập viên";
+    case "couple_viewer":
+      return "Chỉ xem";
+    case "owner":
+      return "Chủ sở hữu";
+    case "editor":
+      return "Biên tập";
+    case "viewer":
+      return "Chỉ xem";
+    default:
+      return role;
+  }
+}
+
 export function formatRemaining(seconds: number | null | undefined): string {
   if (seconds === null || seconds === undefined) return "Chưa tính hạn (Nháp)";
   if (seconds <= 0) return "Đã hết hạn";
