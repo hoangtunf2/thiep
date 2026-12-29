@@ -1,0 +1,1844 @@
+import "./styles.css";
+import { adminApi, getApiBaseUrl, sessionStore, sha256ShortHex } from "./api";
+import {
+  esc,
+  formatApiErrorVi,
+  formatRemaining,
+  formatVnDatetime,
+  isExampleTemplateUrl,
+  isWeddingLockedForEdit,
+  lifecycleBadge,
+  slugify,
+} from "./format";
+import type {
+  AdminUser,
+  CsvCommitResponse,
+  CsvPreviewResponse,
+  DeliveryJobItem,
+  DeliveryPreviewItem,
+  GuestsResponse,
+  RsvpsResponse,
+  WeddingDetailResponse,
+  WeddingLifecycleState,
+  WeddingListItem,
+  WishesResponse,
+} from "./types";
+
+type DetailTab = "info" | "expiry" | "import" | "guests" | "responses";
+
+interface AppState {
+  user: AdminUser | null;
+  sessionExpiresAt: string | null;
+  loginError: string | null;
+  loginLoading: boolean;
+
+  view: "dashboard" | "detail";
+  weddings: WeddingListItem[];
+  weddingsLoading: boolean;
+  weddingsError: string | null;
+  dashboardMetrics: { totalGuests: number | null; totalRsvps: number | null };
+  searchQuery: string;
+  statusFilter: "all" | WeddingLifecycleState;
+
+  showCreateModal: boolean;
+  createLoading: boolean;
+  createError: string | null;
+
+  selectedWeddingId: string | null;
+  detailTab: DetailTab;
+  detail: WeddingDetailResponse | null;
+  detailLoading: boolean;
+  detailError: string | null;
+
+  previewDtoModal: Record<string, unknown> | null;
+  revealedLinkModal: { inviteId: string; inviteUrl: string; guestName: string } | null;
+
+  guestsData: GuestsResponse | null;
+  guestsPage: number;
+  guestsLoading: boolean;
+
+  rsvpsData: RsvpsResponse | null;
+  rsvpsPage: number;
+  wishesData: WishesResponse | null;
+  wishesPage: number;
+  responsesLoading: boolean;
+
+  csvText: string;
+  csvIdempotencyKey: string;
+  csvDuplicateStrategy: "create_separate" | "overwrite_existing";
+  csvPreview: CsvPreviewResponse | null;
+  csvCommit: CsvCommitResponse | null;
+  csvLoading: boolean;
+
+  shareTemplate: string;
+  deliveryPreviews: DeliveryPreviewItem[];
+  deliveryJobs: DeliveryJobItem[];
+  deliveryLoading: boolean;
+
+  toast: { kind: "ok" | "err"; message: string } | null;
+}
+
+function initialState(): AppState {
+  return {
+    user: null,
+    sessionExpiresAt: null,
+    loginError: null,
+    loginLoading: false,
+
+    view: "dashboard",
+    weddings: [],
+    weddingsLoading: false,
+    weddingsError: null,
+    dashboardMetrics: { totalGuests: null, totalRsvps: null },
+    searchQuery: "",
+    statusFilter: "all",
+
+    showCreateModal: false,
+    createLoading: false,
+    createError: null,
+
+    selectedWeddingId: null,
+    detailTab: "info",
+    detail: null,
+    detailLoading: false,
+    detailError: null,
+
+    previewDtoModal: null,
+    revealedLinkModal: null,
+
+    guestsData: null,
+    guestsPage: 1,
+    guestsLoading: false,
+
+    rsvpsData: null,
+    rsvpsPage: 1,
+    wishesData: null,
+    wishesPage: 1,
+    responsesLoading: false,
+
+    csvText: "",
+    csvIdempotencyKey: "",
+    csvDuplicateStrategy: "create_separate",
+    csvPreview: null,
+    csvCommit: null,
+    csvLoading: false,
+
+    shareTemplate:
+      "{{salutation}} {{displayName}} đến chung vui trong lễ cưới của {{weddingTitle}}. Xem thiệp mời tại: {{inviteUrl}}",
+    deliveryPreviews: [],
+    deliveryJobs: [],
+    deliveryLoading: false,
+
+    toast: null,
+  };
+}
+
+let state: AppState = initialState();
+let toastTimer: number | null = null;
+
+function showToast(kind: "ok" | "err", message: string): void {
+  state.toast = { kind, message };
+  if (toastTimer !== null) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    state.toast = null;
+    render();
+  }, 4500);
+  render();
+}
+
+function wipeAllStateOnUnauthorized(): void {
+  const errMsg = "Phiên đăng nhập đã hết hạn hoặc bị thu hồi (HTTP 401). Vui lòng đăng nhập lại.";
+  state = initialState();
+  state.loginError = errMsg;
+  render();
+}
+
+sessionStore.setUnauthorizedHandler(wipeAllStateOnUnauthorized);
+
+async function loadDashboard(): Promise<void> {
+  state.weddingsLoading = true;
+  state.weddingsError = null;
+  render();
+  try {
+    const res = await adminApi.listWeddings();
+    state.weddings = res.weddings;
+    state.weddingsLoading = false;
+    render();
+
+    // Aggregate real guest & RSVP totals across non-purged weddings (capped cleanly at 15)
+    const activeSlice = res.weddings.filter((w) => w.lifecycleState !== "purged").slice(0, 15);
+    if (activeSlice.length === 0) {
+      state.dashboardMetrics = { totalGuests: 0, totalRsvps: 0 };
+      render();
+      return;
+    }
+    const counts = await Promise.all(
+      activeSlice.map(async (w) => {
+        try {
+          const [g, r] = await Promise.all([
+            adminApi.listGuests(w.id, 1, 1),
+            adminApi.listRsvps(w.id, 1, 1),
+          ]);
+          return { g: g.total, r: r.total };
+        } catch {
+          return { g: 0, r: 0 };
+        }
+      }),
+    );
+    state.dashboardMetrics = {
+      totalGuests: counts.reduce((acc, item) => acc + item.g, 0),
+      totalRsvps: counts.reduce((acc, item) => acc + item.r, 0),
+    };
+  } catch (err) {
+    state.weddingsError = formatApiErrorVi(err);
+    state.weddingsLoading = false;
+  }
+  render();
+}
+
+async function openWeddingDetail(weddingId: string, tab: DetailTab = "info"): Promise<void> {
+  state.view = "detail";
+  state.selectedWeddingId = weddingId;
+  state.detailTab = tab;
+  state.detailLoading = true;
+  state.detailError = null;
+  state.csvPreview = null;
+  state.csvCommit = null;
+  state.deliveryPreviews = [];
+  state.guestsData = null;
+  state.rsvpsData = null;
+  state.wishesData = null;
+  render();
+
+  try {
+    state.detail = await adminApi.getWedding(weddingId);
+    state.detailLoading = false;
+    render();
+    await loadTabData(weddingId, tab);
+  } catch (err) {
+    state.detailError = formatApiErrorVi(err);
+    state.detailLoading = false;
+    render();
+  }
+}
+
+async function loadTabData(weddingId: string, tab: DetailTab): Promise<void> {
+  if (tab === "guests" || tab === "import") {
+    state.guestsLoading = true;
+    render();
+    try {
+      const [g, d] = await Promise.all([
+        adminApi.listGuests(weddingId, state.guestsPage, 50),
+        adminApi.listDeliveries(weddingId),
+      ]);
+      state.guestsData = g;
+      state.deliveryJobs = d.jobs;
+    } catch (err) {
+      showToast("err", formatApiErrorVi(err));
+    } finally {
+      state.guestsLoading = false;
+      render();
+    }
+  } else if (tab === "responses") {
+    state.responsesLoading = true;
+    render();
+    try {
+      const [r, w] = await Promise.all([
+        adminApi.listRsvps(weddingId, state.rsvpsPage, 50),
+        adminApi.listWishes(weddingId, state.wishesPage, 50),
+      ]);
+      state.rsvpsData = r;
+      state.wishesData = w;
+    } catch (err) {
+      showToast("err", formatApiErrorVi(err));
+    } finally {
+      state.responsesLoading = false;
+      render();
+    }
+  }
+}
+
+async function copyTextSafe(text: string, label: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast("ok", `Đã sao chép ${label}`);
+  } catch {
+    showToast("err", "Trình duyệt chặn clipboard tự động — hãy chọn và sao chép thủ công.");
+  }
+}
+
+function renderLogin(): string {
+  return `
+    <div class="login-wrap">
+      <div class="login-card">
+        <h1>Wedding Admin V1</h1>
+        <p class="muted" style="margin-top:0">Cổng quản trị studio kết nối trực tiếp Wedding Core API (dữ liệu giả thử nghiệm).</p>
+        <div class="banner banner-info">
+          <strong>Bảo mật phiên:</strong> Bearer token chỉ lưu trong bộ nhớ RAM trình duyệt (không dùng <code>localStorage</code>/<code>sessionStorage</code>). Tải lại trang hoặc đăng xuất sẽ xóa ngay phiên.
+        </div>
+        ${state.loginError ? `<div class="banner banner-danger" role="alert">${esc(state.loginError)}</div>` : ""}
+        <form id="login-form">
+          <div class="field">
+            <label for="login-email">Email tài khoản studio</label>
+            <input id="login-email" class="input" type="email" required autocomplete="username" placeholder="studio-tenant-a@example.invalid" />
+          </div>
+          <div class="field">
+            <label for="login-password">Mật khẩu</label>
+            <input id="login-password" class="input" type="password" required autocomplete="current-password" placeholder="••••••••••••" />
+          </div>
+          <div class="field">
+            <label>Core API Endpoint</label>
+            <input class="input mono" type="text" readonly value="${esc(getApiBaseUrl())}" />
+          </div>
+          <button class="btn btn-primary" style="width:100%;padding:10px" type="submit" ${state.loginLoading ? "disabled" : ""}>
+            ${state.loginLoading ? "Đang xác thực..." : "Đăng nhập quản trị"}
+          </button>
+        </form>
+        <p class="field-hint" style="margin-top:12px">
+          Lưu ý: Chưa có web thiệp khách mời thương mại, chưa bật gửi SMS/Messenger thật.
+        </p>
+      </div>
+    </div>
+  `;
+}
+
+function renderTopbar(): string {
+  const u = state.user!;
+  return `
+    <header class="topbar">
+      <div class="brand" id="nav-brand" title="Về trang tổng quan">
+        <span>Wedding Admin V1</span>
+        <span class="brand-tag">Preview · Dữ liệu giả</span>
+      </div>
+      <div class="topbar-right">
+        <span class="user-pill">${esc(u.displayName)} · <strong>${esc(u.role)}</strong></span>
+        ${state.view === "detail" ? `<button class="btn btn-ghost-light btn-sm" id="btn-back-dashboard">← Danh sách thiệp</button>` : ""}
+        <button class="btn btn-ghost-light btn-sm" id="btn-logout">Đăng xuất</button>
+      </div>
+    </header>
+  `;
+}
+
+function renderDashboard(): string {
+  const q = state.searchQuery.trim().toLowerCase();
+  const filtered = state.weddings.filter((w) => {
+    if (state.statusFilter !== "all" && w.lifecycleState !== state.statusFilter) return false;
+    if (!q) return true;
+    return (
+      w.title.toLowerCase().includes(q) ||
+      w.slug.toLowerCase().includes(q) ||
+      w.brideName.toLowerCase().includes(q) ||
+      w.groomName.toLowerCase().includes(q)
+    );
+  });
+
+  const activeCount = state.weddings.filter(
+    (w) => w.lifecycleState === "active" || w.lifecycleState === "expiring_soon",
+  ).length;
+  const expiringCount = state.weddings.filter(
+    (w) => w.lifecycleState === "expiring_soon" || w.lifecycleState === "expired_pending_cleanup",
+  ).length;
+  const draftCount = state.weddings.filter((w) => w.lifecycleState === "draft").length;
+  const canCreate = state.user?.role !== "couple_viewer";
+
+  return `
+    <div class="banner banner-warn">
+      <strong>Môi trường thử nghiệm dữ liệu giả (Cloudflare Free):</strong> Template web khách mời chưa triển khai (<code>PUBLIC_INVITE_ORIGIN</code> còn hostname ví dụ). Mọi link tạo ra là link kỹ thuật, chưa gửi tin thật.
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">Tổng số thiệp</div>
+        <div class="kpi-value">${state.weddings.length}</div>
+        <div class="kpi-sub">${activeCount} đang hoạt động · ${draftCount} nháp</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Tổng khách mời</div>
+        <div class="kpi-value">${state.dashboardMetrics.totalGuests === null ? "…" : state.dashboardMetrics.totalGuests}</div>
+        <div class="kpi-sub">Tổng hợp từ API thật</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Tổng phản hồi RSVP</div>
+        <div class="kpi-value">${state.dashboardMetrics.totalRsvps === null ? "…" : state.dashboardMetrics.totalRsvps}</div>
+        <div class="kpi-sub">Theo từng khách (không đếm trùng)</div>
+      </div>
+      <div class="kpi-card ${expiringCount > 0 ? "kpi-warn" : ""}">
+        <div class="kpi-label">Sắp hết hạn / Chờ dọn</div>
+        <div class="kpi-value">${expiringCount}</div>
+        <div class="kpi-sub">Ngưỡng cảnh báo ≤ 3 ngày</div>
+      </div>
+    </div>
+
+    ${
+      expiringCount > 0
+        ? `<div class="banner banner-warn">Có <strong>${expiringCount}</strong> thiệp sắp hết hạn hoặc đã hết hạn chờ Cron dọn. Hãy kiểm tra và gia hạn trước mốc hết hạn nếu cần.</div>`
+        : ""
+    }
+
+    <div class="card">
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <input id="dash-search" class="input" style="max-width:300px" type="search" placeholder="Tìm theo tiêu đề, slug, cô dâu, chú rể..." value="${esc(state.searchQuery)}" />
+          <select id="dash-status-filter" class="select" style="max-width:220px">
+            <option value="all" ${state.statusFilter === "all" ? "selected" : ""}>Tất cả trạng thái</option>
+            <option value="active" ${state.statusFilter === "active" ? "selected" : ""}>Đang hoạt động</option>
+            <option value="expiring_soon" ${state.statusFilter === "expiring_soon" ? "selected" : ""}>Sắp hết hạn</option>
+            <option value="draft" ${state.statusFilter === "draft" ? "selected" : ""}>Bản nháp</option>
+            <option value="expired_pending_cleanup" ${state.statusFilter === "expired_pending_cleanup" ? "selected" : ""}>Hết hạn (chờ dọn)</option>
+            <option value="archived" ${state.statusFilter === "archived" ? "selected" : ""}>Đã lưu trữ</option>
+            <option value="purged" ${state.statusFilter === "purged" ? "selected" : ""}>Đã dọn [PURGED]</option>
+          </select>
+        </div>
+        <div class="actions-row">
+          <button class="btn" id="btn-refresh-dashboard">Làm mới</button>
+          ${canCreate ? `<button class="btn btn-primary" id="btn-open-create">+ Tạo thiệp mới</button>` : ""}
+        </div>
+      </div>
+
+      ${state.weddingsError ? `<div class="banner banner-danger">${esc(state.weddingsError)}</div>` : ""}
+      ${
+        state.weddingsLoading
+          ? `<div class="loading-box"><div class="spinner"></div><span>Đang tải danh sách thiệp...</span></div>`
+          : filtered.length === 0
+            ? `<div class="empty-state">Không tìm thấy thiệp nào phù hợp bộ lọc hiện tại.</div>`
+            : `
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Thiệp cưới</th>
+                      <th>Cô dâu & Chú rể</th>
+                      <th>Trạng thái</th>
+                      <th>Hạn 15 ngày</th>
+                      <th>Quyền</th>
+                      <th>Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${filtered
+                      .map((w) => {
+                        const b = lifecycleBadge(w.lifecycleState);
+                        return `
+                          <tr>
+                            <td>
+                              <strong>${esc(w.title)}</strong><br />
+                              <span class="mono muted">${esc(w.slug)}</span>
+                            </td>
+                            <td>${esc(w.brideName)} &amp; ${esc(w.groomName)}</td>
+                            <td><span class="badge ${b.cls}">${esc(b.label)}</span></td>
+                            <td>
+                              <div>${esc(formatRemaining(w.remainingSeconds))}</div>
+                              <div class="muted">${w.expiresAt ? esc(formatVnDatetime(w.expiresAt)) : "—"}</div>
+                            </td>
+                            <td><span class="mono">${esc(w.memberRole)}</span></td>
+                            <td>
+                              <button class="btn btn-navy btn-sm" data-open-wedding="${esc(w.id)}">Quản lý</button>
+                            </td>
+                          </tr>
+                        `;
+                      })
+                      .join("")}
+                  </tbody>
+                </table>
+              </div>
+            `
+      }
+    </div>
+  `;
+}
+
+function renderCreateModal(): string {
+  if (!state.showCreateModal) return "";
+  return `
+    <div class="modal-backdrop" id="create-modal-backdrop">
+      <div class="modal-box">
+        <div class="toolbar" style="margin-bottom:10px">
+          <h2 style="margin:0">Tạo thiệp cưới mới (Bản nháp)</h2>
+          <button class="btn btn-sm" id="btn-close-create">Đóng</button>
+        </div>
+        ${state.createError ? `<div class="banner banner-danger">${esc(state.createError)}</div>` : ""}
+        <form id="create-wedding-form">
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="cw-title">Tiêu đề thiệp *</label>
+              <input id="cw-title" class="input" required maxlength="200" placeholder="Lễ Thành Hôn Minh Anh & Hoàng Nam" />
+            </div>
+            <div class="field">
+              <label for="cw-slug">Slug định danh *</label>
+              <input id="cw-slug" class="input mono" required minlength="3" maxlength="80" pattern="[a-z0-9-]+" placeholder="minh-anh-hoang-nam-demo" />
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="cw-bride">Tên cô dâu *</label>
+              <input id="cw-bride" class="input" required maxlength="120" placeholder="Nguyễn Minh Anh (Mẫu)" />
+            </div>
+            <div class="field">
+              <label for="cw-groom">Tên chú rể *</label>
+              <input id="cw-groom" class="input" required maxlength="120" placeholder="Trần Hoàng Nam (Mẫu)" />
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="cw-bride-parents">Nhà gái (Hai họ)</label>
+              <input id="cw-bride-parents" class="input" maxlength="200" placeholder="Ông Nguyễn Văn A & Bà Lê Thị B" />
+            </div>
+            <div class="field">
+              <label for="cw-groom-parents">Nhà trai (Hai họ)</label>
+              <input id="cw-groom-parents" class="input" maxlength="200" placeholder="Ông Trần Văn C & Bà Phạm Thị D" />
+            </div>
+          </div>
+          <div class="field">
+            <label for="cw-story">Câu chuyện / Lời mở đầu</label>
+            <textarea id="cw-story" class="textarea" style="min-height:70px;font-family:inherit" maxlength="2000" placeholder="Nội dung giả lập minh họa..."></textarea>
+          </div>
+          <div class="form-grid-3">
+            <div class="field">
+              <label for="cw-timezone">Múi giờ</label>
+              <input id="cw-timezone" class="input" value="Asia/Ho_Chi_Minh" required />
+            </div>
+            <div class="field">
+              <label for="cw-template">Template ID</label>
+              <input id="cw-template" class="input" value="ivory" required />
+            </div>
+            <div class="field">
+              <label for="cw-retention">Lưu trữ (ngày)</label>
+              <input id="cw-retention" class="input" type="number" min="7" max="3650" value="365" required />
+            </div>
+          </div>
+          <div class="actions-row" style="justify-content:flex-end;margin-top:12px">
+            <button type="button" class="btn" id="btn-cancel-create">Hủy</button>
+            <button type="submit" class="btn btn-primary" ${state.createLoading ? "disabled" : ""}>
+              ${state.createLoading ? "Đang tạo..." : "Tạo bản nháp"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+function renderDetailInfoTab(detail: WeddingDetailResponse, locked: boolean, canWrite: boolean): string {
+  const w = detail.wedding;
+  const readOnly = locked || !canWrite;
+  const dis = readOnly ? "disabled" : "";
+  const themeAccent = typeof w.theme?.accent === "string" ? w.theme.accent : "#8C2D42";
+  const themeBg = typeof w.theme?.background === "string" ? w.theme.background : "#FAF6F1";
+
+  return `
+    <div class="card">
+      <div class="toolbar">
+        <h3 style="margin:0">Thông tin thiệp &amp; Hai họ</h3>
+        <div class="actions-row">
+          <button class="btn" id="btn-preview-dto">Preview kỹ thuật</button>
+          <button class="btn btn-primary" id="btn-publish-wedding" ${dis}>
+            ${w.firstPublishedAt ? "Publish bản cập nhật" : "Publish lần đầu (+15 ngày)"}
+          </button>
+        </div>
+      </div>
+
+      <form id="edit-wedding-form">
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="ew-title">Tiêu đề thiệp</label>
+            <input id="ew-title" class="input" value="${esc(w.title)}" required ${dis} />
+          </div>
+          <div class="field">
+            <label for="ew-timezone">Múi giờ</label>
+            <input id="ew-timezone" class="input" value="${esc(w.timezone)}" required ${dis} />
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="ew-bride">Tên cô dâu</label>
+            <input id="ew-bride" class="input" value="${esc(w.brideName)}" required ${dis} />
+          </div>
+          <div class="field">
+            <label for="ew-groom">Tên chú rể</label>
+            <input id="ew-groom" class="input" value="${esc(w.groomName)}" required ${dis} />
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="ew-bride-parents">Nhà gái (Hai họ)</label>
+            <input id="ew-bride-parents" class="input" value="${esc(w.draftContent?.brideParents ?? "")}" ${dis} />
+          </div>
+          <div class="field">
+            <label for="ew-groom-parents">Nhà trai (Hai họ)</label>
+            <input id="ew-groom-parents" class="input" value="${esc(w.draftContent?.groomParents ?? "")}" ${dis} />
+          </div>
+        </div>
+        <div class="field">
+          <label for="ew-story">Câu chuyện / Lời ngỏ</label>
+          <textarea id="ew-story" class="textarea" style="min-height:80px;font-family:inherit" ${dis}>${esc(w.draftContent?.story ?? "")}</textarea>
+        </div>
+        <div class="form-grid-3">
+          <div class="field">
+            <label for="ew-template-id">Template ID</label>
+            <input id="ew-template-id" class="input" value="${esc(w.templateId)}" ${dis} />
+          </div>
+          <div class="field">
+            <label for="ew-accent">Màu chủ đạo</label>
+            <input id="ew-accent" class="input mono" value="${esc(themeAccent)}" ${dis} />
+          </div>
+          <div class="field">
+            <label for="ew-bg">Màu nền</label>
+            <input id="ew-bg" class="input mono" value="${esc(themeBg)}" ${dis} />
+          </div>
+        </div>
+        <div class="actions-row" style="margin-top:8px">
+          <button type="submit" class="btn btn-navy" ${dis}>Lưu nháp (PATCH)</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="card">
+      <h3>Danh sách sự kiện (${detail.events.length})</h3>
+      ${
+        detail.events.length === 0
+          ? `<div class="empty-state">Chưa có sự kiện nào. Cần ít nhất 1 sự kiện trước khi Publish.</div>`
+          : `
+            <div class="table-wrap" style="margin-bottom:14px">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Slug</th>
+                    <th>Tên sự kiện</th>
+                    <th>Nhà</th>
+                    <th>Ngày giờ</th>
+                    <th>Địa điểm</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${detail.events
+                    .map(
+                      (ev) => `
+                        <tr>
+                          <td class="mono">${esc(ev.slug)}</td>
+                          <td><strong>${esc(ev.title)}</strong></td>
+                          <td>${ev.side === "groom" ? "Nhà trai" : ev.side === "bride" ? "Nhà gái" : "Chung"}</td>
+                          <td class="mono">${esc(ev.local_datetime)}</td>
+                          <td>${esc(ev.venue)}${ev.address ? `<div class="muted">${esc(ev.address)}</div>` : ""}</td>
+                        </tr>
+                      `,
+                    )
+                    .join("")}
+                </tbody>
+              </table>
+            </div>
+          `
+      }
+
+      <form id="add-event-form">
+        <h4 style="margin:8px 0 10px">Thêm / Cập nhật sự kiện (theo slug)</h4>
+        <div class="form-grid-3">
+          <div class="field">
+            <label for="ev-slug">Slug sự kiện *</label>
+            <input id="ev-slug" class="input mono" required pattern="[a-z0-9-]+" placeholder="tiec-nha-trai" ${dis} />
+          </div>
+          <div class="field">
+            <label for="ev-side">Bên tổ chức</label>
+            <select id="ev-side" class="select" ${dis}>
+              <option value="both">Chung hai họ</option>
+              <option value="groom">Nhà trai</option>
+              <option value="bride">Nhà gái</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="ev-title">Tên sự kiện *</label>
+            <input id="ev-title" class="input" required placeholder="Tiệc Cưới Chính" ${dis} />
+          </div>
+        </div>
+        <div class="form-grid-3">
+          <div class="field">
+            <label for="ev-datetime">Ngày giờ (YYYY-MM-DDTHH:mm:ss) *</label>
+            <input id="ev-datetime" class="input mono" required value="2027-08-20T18:00:00" ${dis} />
+          </div>
+          <div class="field">
+            <label for="ev-venue">Địa điểm *</label>
+            <input id="ev-venue" class="input" required placeholder="Trung tâm tiệc cưới mẫu" ${dis} />
+          </div>
+          <div class="field">
+            <label for="ev-address">Địa chỉ</label>
+            <input id="ev-address" class="input" placeholder="Số 01 Đường Mẫu..." ${dis} />
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="ev-lunar">Ngày âm lịch (tùy chọn)</label>
+            <input id="ev-lunar" class="input" placeholder="Ngày 18 tháng 7 năm Đinh Mùi" ${dis} />
+          </div>
+          <div class="field">
+            <label for="ev-maps">Link bản đồ Google Maps (http/https)</label>
+            <input id="ev-maps" class="input" placeholder="https://maps.google.com/..." ${dis} />
+          </div>
+        </div>
+        <button type="submit" class="btn btn-primary" ${dis}>Lưu sự kiện</button>
+      </form>
+    </div>
+
+    <div class="card">
+      <h3>Lịch sử Publish (${detail.revisions.length} phiên bản gần nhất)</h3>
+      ${
+        detail.revisions.length === 0
+          ? `<div class="muted">Chưa từng Publish.</div>`
+          : `
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Rev #</th><th>Template</th><th>Thời điểm Publish (VN)</th><th>Revision ID</th></tr></thead>
+                <tbody>
+                  ${detail.revisions
+                    .map(
+                      (rev) => `
+                        <tr>
+                          <td><strong>#${rev.revision_number}</strong></td>
+                          <td>${esc(rev.template_id)} v${esc(rev.template_version)}</td>
+                          <td>${esc(formatVnDatetime(rev.published_at))}</td>
+                          <td class="mono">${esc(rev.id)}</td>
+                        </tr>
+                      `,
+                    )
+                    .join("")}
+                </tbody>
+              </table>
+            </div>
+          `
+      }
+    </div>
+  `;
+}
+
+function renderDetailExpiryTab(detail: WeddingDetailResponse, locked: boolean, canWrite: boolean): string {
+  const w = detail.wedding;
+  const canAdjust =
+    canWrite &&
+    !locked &&
+    w.lifecycleState !== "draft" &&
+    w.lifecycleState !== "archived" &&
+    Boolean(w.firstPublishedAt);
+  const dis = canAdjust ? "" : "disabled";
+
+  return `
+    <div class="card">
+      <h3>Quản lý thời hạn 15 ngày (360 giờ từ lần Publish đầu)</h3>
+      <div class="kpi-grid" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+        <div class="kpi-card">
+          <div class="kpi-label">Publish lần đầu</div>
+          <div style="font-weight:700;margin-top:6px">${esc(formatVnDatetime(w.firstPublishedAt))}</div>
+          <div class="mono muted">${esc(w.firstPublishedAt ?? "Chưa publish")}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Hết hạn vào</div>
+          <div style="font-weight:700;margin-top:6px">${esc(formatVnDatetime(w.expiresAt))}</div>
+          <div class="mono muted">${esc(w.expiresAt ?? "—")}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Còn lại · Phiên bản</div>
+          <div style="font-weight:700;margin-top:6px">${esc(formatRemaining(w.remainingSeconds))}</div>
+          <div class="mono muted">expiryVersion = ${w.expiryVersion}</div>
+        </div>
+      </div>
+
+      ${
+        !canAdjust
+          ? `<div class="banner banner-warn">
+              ${
+                locked
+                  ? "Thiệp đã hết hạn hoặc đã bị dọn vĩnh viễn [PURGED] — mọi thao tác gia hạn/rút ngắn đều bị khóa (HTTP 410)."
+                  : w.lifecycleState === "draft"
+                    ? "Bản nháp chưa bắt đầu tính hạn 15 ngày. Hãy Publish lần đầu để kích hoạt mốc 15 ngày."
+                    : "Chỉ owner/editor mới có quyền điều chỉnh thời hạn cho thiệp đang hoạt động."
+              }
+            </div>`
+          : `
+            <div class="banner banner-info">
+              Gia hạn trước mốc hết hạn sẽ <strong>giữ nguyên toàn bộ link mời và RSVP hiện có</strong> (không hồi sinh token đã thu hồi).
+            </div>
+
+            <div class="card" style="background:var(--surface-alt)">
+              <h4 style="margin:0 0 10px">Gia hạn nhanh (cộng thêm ngày)</h4>
+              <div class="actions-row" style="margin-bottom:10px">
+                <button class="btn btn-primary" data-quick-extend="7" ${dis}>+ 7 ngày</button>
+                <button class="btn btn-primary" data-quick-extend="15" ${dis}>+ 15 ngày</button>
+                <button class="btn btn-primary" data-quick-extend="30" ${dis}>+ 30 ngày</button>
+              </div>
+              <form id="custom-extend-form" class="actions-row" style="align-items:flex-end">
+                <div class="field" style="margin:0;width:160px">
+                  <label for="ext-days">Số ngày gia hạn</label>
+                  <input id="ext-days" class="input" type="number" min="1" max="365" value="10" required ${dis} />
+                </div>
+                <button type="submit" class="btn btn-navy" ${dis}>Áp dụng gia hạn</button>
+              </form>
+            </div>
+
+            <div class="card" style="background:var(--surface-alt)">
+              <h4 style="margin:0 0 10px">Đặt mốc giờ cụ thể / Rút ngắn có xác nhận</h4>
+              <form id="exact-expiry-form">
+                <div class="field">
+                  <label for="exact-iso">Mốc hết hạn ISO-8601 (có múi giờ, ví dụ +07:00 hoặc Z)</label>
+                  <input id="exact-iso" class="input mono" required placeholder="2027-01-15T23:59:00+07:00" ${dis} />
+                </div>
+                <div class="field">
+                  <label style="display:flex;align-items:center;gap:8px;font-weight:500">
+                    <input id="confirm-shorten" type="checkbox" ${dis} />
+                    <span>Tôi xác nhận rút ngắn thời hạn nếu mốc mới sớm hơn mốc hiện tại (<code>confirmShorten=true</code>)</span>
+                  </label>
+                </div>
+                <button type="submit" class="btn btn-danger" ${dis}>Cập nhật mốc hết hạn</button>
+              </form>
+            </div>
+          `
+      }
+    </div>
+  `;
+}
+
+function renderDetailImportShareTab(
+  detail: WeddingDetailResponse,
+  locked: boolean,
+  canWrite: boolean,
+): string {
+  const dis = locked || !canWrite ? "disabled" : "";
+  const activeInvites = (state.guestsData?.guests ?? []).filter((g) => Boolean(g.activeInviteId));
+
+  return `
+    <div class="banner banner-warn">
+      <strong>Link kỹ thuật / chưa gửi thật:</strong> Template web thiệp khách mời chưa triển khai (<code>PUBLIC_INVITE_ORIGIN</code> còn hostname ví dụ). Tính năng chia sẻ chỉ tạo nội dung để bạn copy và đánh dấu <code>shared_manually</code>.
+    </div>
+
+    <div class="card">
+      <h3>Import khách mời từ CSV (UTF-8)</h3>
+      <div class="actions-row" style="margin-bottom:10px">
+        <button type="button" class="btn btn-sm" id="btn-fill-sample-csv" ${dis}>Điền CSV mẫu (3 khách giả)</button>
+        <label class="btn btn-sm" style="cursor:pointer">
+          Tải file .csv
+          <input id="csv-file-input" type="file" accept=".csv,text/csv" style="display:none" ${dis} />
+        </label>
+      </div>
+
+      <div class="field">
+        <label for="csv-textarea">Nội dung CSV (<code>display_name,salutation,party_size_limit,event_slugs</code>)</label>
+        <textarea id="csv-textarea" class="textarea" placeholder="display_name,salutation,party_size_limit,event_slugs&#10;Nguyễn Văn Mẫu,Thân mời,2,tiec-chinh" ${dis}>${esc(state.csvText)}</textarea>
+      </div>
+
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="csv-strategy">Chiến lược xử lý trùng tên</label>
+          <select id="csv-strategy" class="select" ${dis}>
+            <option value="create_separate" ${state.csvDuplicateStrategy === "create_separate" ? "selected" : ""}>Tạo khách riêng biệt (create_separate)</option>
+            <option value="overwrite_existing" ${state.csvDuplicateStrategy === "overwrite_existing" ? "selected" : ""}>Ghi đè khách đã tồn tại (overwrite_existing)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="csv-idem-key">Khóa chống lặp (Idempotency Key)</label>
+          <div class="actions-row" style="flex-wrap:nowrap">
+            <input id="csv-idem-key" class="input mono" value="${esc(state.csvIdempotencyKey)}" placeholder="Tự sinh theo nội dung CSV" ${dis} />
+            <button type="button" class="btn btn-sm" id="btn-regen-idem" ${dis}>Khóa mới</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="actions-row">
+        <button type="button" class="btn btn-navy" id="btn-csv-preview" ${dis || state.csvLoading ? "disabled" : ""}>
+          1. Xem trước &amp; kiểm lỗi từng dòng
+        </button>
+        <button type="button" class="btn btn-primary" id="btn-csv-commit" ${dis || state.csvLoading ? "disabled" : ""}>
+          2. Cam kết Import &amp; tạo link riêng
+        </button>
+      </div>
+
+      ${
+        state.csvPreview
+          ? `
+            <div style="margin-top:16px">
+              <div class="banner ${state.csvPreview.errorCount > 0 ? "banner-danger" : "banner-success"}">
+                Tổng dòng: <strong>${state.csvPreview.totalRows}</strong> · Hợp lệ: <strong>${state.csvPreview.validCount}</strong> · Lỗi: <strong>${state.csvPreview.errorCount}</strong> · Cảnh báo trùng: <strong>${state.csvPreview.duplicateWarningCount}</strong>
+              </div>
+              ${
+                state.csvPreview.errors.length > 0
+                  ? `
+                    <h4>Chi tiết lỗi từng dòng</h4>
+                    <div class="table-wrap">
+                      <table>
+                        <thead><tr><th>Dòng</th><th>Trường</th><th>Mô tả lỗi</th></tr></thead>
+                        <tbody>
+                          ${state.csvPreview.errors
+                            .map(
+                              (e) => `<tr><td>${e.row}</td><td class="mono">${esc(e.field)}</td><td>${esc(e.message)}</td></tr>`,
+                            )
+                            .join("")}
+                        </tbody>
+                      </table>
+                    </div>
+                  `
+                  : ""
+              }
+              ${
+                state.csvPreview.duplicateWarnings.length > 0
+                  ? `
+                    <h4 style="margin-top:10px">Cảnh báo trùng lặp</h4>
+                    <div class="table-wrap">
+                      <table>
+                        <thead><tr><th>Dòng</th><th>Tên khách</th><th>Lý do</th></tr></thead>
+                        <tbody>
+                          ${state.csvPreview.duplicateWarnings
+                            .map(
+                              (d) => `<tr><td>${d.row}</td><td>${esc(d.displayName)}</td><td>${esc(d.reason)}</td></tr>`,
+                            )
+                            .join("")}
+                        </tbody>
+                      </table>
+                    </div>
+                  `
+                  : ""
+              }
+            </div>
+          `
+          : ""
+      }
+
+      ${
+        state.csvCommit
+          ? `
+            <div class="banner banner-success" style="margin-top:14px">
+              <strong>${state.csvCommit.idempotentReplay ? "Phát hiện gửi lặp an toàn (Idempotent Replay — không tạo trùng khách)!" : "Import thành công!"}</strong>
+              Tạo mới: ${state.csvCommit.counts.created} · Cập nhật: ${state.csvCommit.counts.updated} · Link cấp ra: ${state.csvCommit.invites.length}.
+            </div>
+          `
+          : ""
+      }
+    </div>
+
+    <div class="card">
+      <h3>Copy lời mời hàng loạt &amp; Đánh dấu đã chia sẻ thủ công</h3>
+      <div class="field">
+        <label for="share-template">Mẫu lời mời (hỗ trợ <code>{{salutation}}</code>, <code>{{displayName}}</code>, <code>{{weddingTitle}}</code>, <code>{{inviteUrl}}</code>)</label>
+        <textarea id="share-template" class="textarea" style="min-height:70px;font-family:inherit" ${dis}>${esc(state.shareTemplate)}</textarea>
+      </div>
+      <div class="actions-row" style="margin-bottom:12px">
+        <button class="btn btn-navy" id="btn-generate-bulk-share" ${dis || activeInvites.length === 0 || state.deliveryLoading ? "disabled" : ""}>
+          Tạo lời mời cho ${activeInvites.length} khách đang có link
+        </button>
+        ${
+          state.deliveryPreviews.length > 0
+            ? `<button class="btn btn-primary" id="btn-copy-all-shares">Copy toàn bộ (${state.deliveryPreviews.length} lời mời)</button>`
+            : ""
+        }
+      </div>
+
+      ${
+        state.deliveryPreviews.length > 0
+          ? `
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Khách mời</th><th>Nội dung chia sẻ (Link kỹ thuật)</th><th>Thao tác</th></tr></thead>
+                <tbody>
+                  ${state.deliveryPreviews
+                    .map(
+                      (p, idx) => `
+                        <tr>
+                          <td><strong>${esc(p.displayName)}</strong><div class="muted">${esc(p.salutation)}</div></td>
+                          <td>
+                            <div style="white-space:pre-wrap;font-size:12px">${esc(p.messageText)}</div>
+                            ${isExampleTemplateUrl(p.inviteUrl) ? `<span class="badge badge-warn" style="margin-top:4px">Link kỹ thuật · chưa gửi thật</span>` : ""}
+                          </td>
+                          <td>
+                            <div class="actions-row">
+                              <button class="btn btn-sm" data-copy-share-idx="${idx}">Copy lời mời</button>
+                              <button class="btn btn-sm btn-primary" data-mark-shared-idx="${idx}" ${dis}>Đánh dấu đã chia sẻ</button>
+                            </div>
+                          </td>
+                        </tr>
+                      `,
+                    )
+                    .join("")}
+                </tbody>
+              </table>
+            </div>
+          `
+          : `<div class="muted">Bấm nút tạo lời mời để lấy nội dung chia sẻ an toàn từ API thật (<code>/deliveries/preview</code>).</div>`
+      }
+
+      ${
+        state.deliveryJobs.length > 0
+          ? `
+            <h4 style="margin-top:16px">Lịch sử chia sẻ gần đây (${state.deliveryJobs.length})</h4>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Kênh</th><th>Trạng thái</th><th>Cập nhật (VN)</th></tr></thead>
+                <tbody>
+                  ${state.deliveryJobs
+                    .slice(0, 10)
+                    .map(
+                      (j) => `
+                        <tr>
+                          <td class="mono">${esc(j.channel)}</td>
+                          <td><span class="badge badge-active">${esc(j.status)}</span></td>
+                          <td>${esc(formatVnDatetime(j.updated_at))}</td>
+                        </tr>
+                      `,
+                    )
+                    .join("")}
+                </tbody>
+              </table>
+            </div>
+          `
+          : ""
+      }
+    </div>
+  `;
+}
+
+function renderDetailGuestsTab(locked: boolean, canWrite: boolean): string {
+  if (state.guestsLoading) {
+    return `<div class="card"><div class="loading-box"><div class="spinner"></div><span>Đang tải danh sách khách mời...</span></div></div>`;
+  }
+  const gData = state.guestsData;
+  const dis = locked || !canWrite ? "disabled" : "";
+  if (!gData || gData.guests.length === 0) {
+    return `<div class="card"><div class="empty-state">Chưa có khách mời nào trong thiệp này. Hãy chuyển sang tab <strong>Import CSV &amp; Chia sẻ</strong>.</div></div>`;
+  }
+
+  return `
+    <div class="card">
+      <div class="toolbar">
+        <h3 style="margin:0">Danh sách khách mời (${gData.total})</h3>
+        <div class="actions-row">
+          <button class="btn btn-sm" id="btn-guests-prev" ${gData.page <= 1 ? "disabled" : ""}>← Trang trước</button>
+          <span class="muted" style="padding:4px 6px">Trang ${gData.page}</span>
+          <button class="btn btn-sm" id="btn-guests-next" ${gData.page * gData.limit >= gData.total ? "disabled" : ""}>Trang sau →</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Khách mời</th>
+              <th>Giới hạn người</th>
+              <th>Mở thiệp gần nhất</th>
+              <th>Trạng thái link</th>
+              <th>Thao tác</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${gData.guests
+              .map(
+                (g) => `
+                  <tr>
+                    <td><strong>${esc(g.displayName)}</strong><div class="muted">${esc(g.salutation)}</div></td>
+                    <td>${g.partySizeLimit}</td>
+                    <td>${g.lastOpenedAt ? esc(formatVnDatetime(g.lastOpenedAt)) : `<span class="muted">Chưa mở</span>`}</td>
+                    <td>${g.activeInviteId ? `<span class="badge badge-active">Đang hoạt động</span>` : `<span class="badge badge-muted">Chưa có / Đã thu hồi</span>`}</td>
+                    <td>
+                      <div class="actions-row">
+                        ${
+                          g.activeInviteId
+                            ? `
+                              <button class="btn btn-sm" data-reveal-invite="${esc(g.activeInviteId)}" data-guest-name="${esc(g.displayName)}" ${dis}>Hiện link</button>
+                              <button class="btn btn-sm" data-reissue-guest="${esc(g.id)}" ${dis}>Xoay link</button>
+                              <button class="btn btn-sm btn-danger" data-revoke-invite="${esc(g.activeInviteId)}" ${dis}>Thu hồi</button>
+                            `
+                            : `<button class="btn btn-sm btn-primary" data-issue-guest="${esc(g.id)}" ${dis}>Cấp link mới</button>`
+                        }
+                      </div>
+                    </td>
+                  </tr>
+                `,
+              )
+              .join("")}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+function renderDetailResponsesTab(): string {
+  if (state.responsesLoading) {
+    return `<div class="card"><div class="loading-box"><div class="spinner"></div><span>Đang tải RSVP &amp; lời chúc...</span></div></div>`;
+  }
+  const rData = state.rsvpsData;
+  const wData = state.wishesData;
+
+  return `
+    <div class="card">
+      <div class="toolbar">
+        <h3 style="margin:0">Xuất dữ liệu CSV theo quyền (UTF-8 BOM)</h3>
+        <div class="actions-row">
+          <button class="btn btn-navy btn-sm" data-export-csv="guests">Xuất CSV Khách mời</button>
+          <button class="btn btn-navy btn-sm" data-export-csv="rsvps">Xuất CSV RSVP</button>
+          <button class="btn btn-navy btn-sm" data-export-csv="wishes">Xuất CSV Lời chúc</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Phản hồi RSVP (${rData?.total ?? 0})</h3>
+      ${
+        rData && rData.summaryByEvent.length > 0
+          ? `
+            <div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr))">
+              ${rData.summaryByEvent
+                .map(
+                  (s) => `
+                    <div class="kpi-card">
+                      <div class="kpi-label mono">${esc(s.eventId.slice(0, 16))}</div>
+                      <div style="font-size:14px;margin-top:6px">
+                        <strong>${s.attendingCount}</strong> tham dự (${s.attendingPartySize} người) · ${s.maybeCount} có thể · ${s.declinedCount} từ chối
+                      </div>
+                    </div>
+                  `,
+                )
+                .join("")}
+            </div>
+          `
+          : ""
+      }
+      ${
+        !rData || rData.rsvps.length === 0
+          ? `<div class="empty-state">Chưa có phản hồi RSVP nào.</div>`
+          : `
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Khách</th><th>Sự kiện</th><th>Trạng thái</th><th>Số người</th><th>Ghi chú</th><th>Cập nhật (VN)</th></tr></thead>
+                <tbody>
+                  ${rData.rsvps
+                    .map(
+                      (r) => `
+                        <tr>
+                          <td><strong>${esc(r.guestDisplayName)}</strong></td>
+                          <td>${esc(r.eventTitle)}</td>
+                          <td><span class="badge ${r.status === "attending" ? "badge-active" : r.status === "maybe" ? "badge-warn" : "badge-muted"}">${esc(r.status)}</span></td>
+                          <td>${r.partySize}</td>
+                          <td>${esc(r.note ?? "—")}</td>
+                          <td>${esc(formatVnDatetime(r.updatedAt))}</td>
+                        </tr>
+                      `,
+                    )
+                    .join("")}
+                </tbody>
+              </table>
+            </div>
+          `
+      }
+    </div>
+
+    <div class="card">
+      <h3>Lời chúc riêng tư (${wData?.total ?? 0})</h3>
+      ${
+        !wData || wData.wishes.length === 0
+          ? `<div class="empty-state">Chưa có lời chúc nào.</div>`
+          : `
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Khách</th><th>Nội dung lời chúc</th><th>Kiểm duyệt</th><th>Thời gian (VN)</th></tr></thead>
+                <tbody>
+                  ${wData.wishes
+                    .map(
+                      (w) => `
+                        <tr>
+                          <td><strong>${esc(w.guestDisplayName)}</strong></td>
+                          <td>${esc(w.message)}</td>
+                          <td><span class="badge badge-draft">${esc(w.moderationStatus)}</span></td>
+                          <td>${esc(formatVnDatetime(w.createdAt))}</td>
+                        </tr>
+                      `,
+                    )
+                    .join("")}
+                </tbody>
+              </table>
+            </div>
+          `
+      }
+    </div>
+  `;
+}
+
+function renderDetailView(): string {
+  if (state.detailLoading) {
+    return `<div class="card"><div class="loading-box"><div class="spinner"></div><span>Đang tải chi tiết thiệp...</span></div></div>`;
+  }
+  if (state.detailError || !state.detail) {
+    return `
+      <div class="card">
+        <div class="banner banner-danger">${esc(state.detailError ?? "Không tải được chi tiết thiệp.")}</div>
+        <button class="btn" id="btn-back-dashboard-err">← Quay lại danh sách</button>
+      </div>
+    `;
+  }
+
+  const w = state.detail.wedding;
+  const badge = lifecycleBadge(w.lifecycleState);
+  const locked = isWeddingLockedForEdit(w.lifecycleState);
+  const canWrite = state.user?.role !== "couple_viewer";
+
+  return `
+    <div class="card">
+      <div class="toolbar" style="margin-bottom:6px">
+        <div>
+          <h2 style="margin:0">${esc(w.title)} <span class="badge ${badge.cls}">${esc(badge.label)}</span></h2>
+          <div class="muted" style="margin-top:4px">
+            Slug: <span class="mono">${esc(w.slug)}</span> · Hạn: <strong>${esc(formatRemaining(w.remainingSeconds))}</strong>
+          </div>
+        </div>
+        <div class="actions-row">
+          <button class="btn btn-sm" id="btn-reload-detail">Tải lại</button>
+        </div>
+      </div>
+      ${
+        locked
+          ? `<div class="banner banner-danger" style="margin-top:10px;margin-bottom:0">
+              Thiệp đang ở trạng thái <strong>${esc(badge.label)}</strong>. Mọi nút chỉnh sửa, publish, gia hạn và import đã bị khóa theo chính sách vòng đời.
+            </div>`
+          : ""
+      }
+    </div>
+
+    <nav class="tabs" aria-label="Quản lý thiệp">
+      <button class="tab-btn ${state.detailTab === "info" ? "active" : ""}" data-tab="info">Thông tin &amp; Sự kiện</button>
+      <button class="tab-btn ${state.detailTab === "expiry" ? "active" : ""}" data-tab="expiry">Thời hạn 15 ngày</button>
+      <button class="tab-btn ${state.detailTab === "import" ? "active" : ""}" data-tab="import">Import CSV &amp; Chia sẻ</button>
+      <button class="tab-btn ${state.detailTab === "guests" ? "active" : ""}" data-tab="guests">Khách mời</button>
+      <button class="tab-btn ${state.detailTab === "responses" ? "active" : ""}" data-tab="responses">RSVP, Lời chúc &amp; CSV</button>
+    </nav>
+
+    ${
+      state.detailTab === "info"
+        ? renderDetailInfoTab(state.detail, locked, canWrite)
+        : state.detailTab === "expiry"
+          ? renderDetailExpiryTab(state.detail, locked, canWrite)
+          : state.detailTab === "import"
+            ? renderDetailImportShareTab(state.detail, locked, canWrite)
+            : state.detailTab === "guests"
+              ? renderDetailGuestsTab(locked, canWrite)
+              : renderDetailResponsesTab()
+    }
+  `;
+}
+
+function renderExtraModals(): string {
+  let html = "";
+  if (state.previewDtoModal) {
+    html += `
+      <div class="modal-backdrop" id="preview-modal-backdrop">
+        <div class="modal-box">
+          <div class="toolbar">
+            <h3 style="margin:0">Preview kỹ thuật (DTO thực tế từ API)</h3>
+            <button class="btn btn-sm" id="btn-close-preview">Đóng</button>
+          </div>
+          <div class="banner banner-info">Đây là dữ liệu DTO chuẩn hóa (<code>/preview</code>), không dùng token khách thật và chưa có giao diện thiệp khách mời.</div>
+          <pre class="code-block">${esc(JSON.stringify(state.previewDtoModal, null, 2))}</pre>
+        </div>
+      </div>
+    `;
+  }
+  if (state.revealedLinkModal) {
+    const m = state.revealedLinkModal;
+    html += `
+      <div class="modal-backdrop" id="reveal-modal-backdrop">
+        <div class="modal-box">
+          <div class="toolbar">
+            <h3 style="margin:0">Link mời riêng — ${esc(m.guestName)}</h3>
+            <button class="btn btn-sm" id="btn-close-reveal">Đóng</button>
+          </div>
+          ${
+            isExampleTemplateUrl(m.inviteUrl)
+              ? `<div class="banner banner-warn">Link kỹ thuật (hostname ví dụ — web khách mời chưa triển khai, chưa gửi thật).</div>`
+              : ""
+          }
+          <div class="code-block" style="margin-bottom:12px">${esc(m.inviteUrl)}</div>
+          <div class="actions-row">
+            <button class="btn btn-primary" id="btn-copy-revealed-link">Copy link mời</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+  return html;
+}
+
+function render(): void {
+  const root = document.getElementById("app");
+  if (!root) return;
+
+  if (!state.user) {
+    root.innerHTML = renderLogin();
+    bindLoginEvents();
+    return;
+  }
+
+  root.innerHTML = `
+    <div class="app-shell">
+      ${renderTopbar()}
+      <main class="main-container">
+        ${state.view === "dashboard" ? renderDashboard() : renderDetailView()}
+      </main>
+    </div>
+    ${renderCreateModal()}
+    ${renderExtraModals()}
+    ${state.toast ? `<div class="toast ${state.toast.kind === "ok" ? "toast-ok" : "toast-err"}" role="status">${esc(state.toast.message)}</div>` : ""}
+  `;
+
+  bindAppEvents();
+}
+
+function bindLoginEvents(): void {
+  const form = document.getElementById("login-form") as HTMLFormElement | null;
+  form?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const email = (document.getElementById("login-email") as HTMLInputElement).value.trim();
+    const password = (document.getElementById("login-password") as HTMLInputElement).value;
+    state.loginLoading = true;
+    state.loginError = null;
+    render();
+    try {
+      const res = await adminApi.login(email, password);
+      const verified = await adminApi.me();
+      state.user = verified.user;
+      state.sessionExpiresAt = res.expiresAt;
+      state.loginLoading = false;
+      state.view = "dashboard";
+      render();
+      await loadDashboard();
+    } catch (err) {
+      state.loginLoading = false;
+      state.loginError = formatApiErrorVi(err);
+      render();
+    }
+  });
+}
+
+function bindAppEvents(): void {
+  document.getElementById("nav-brand")?.addEventListener("click", () => {
+    state.view = "dashboard";
+    state.selectedWeddingId = null;
+    render();
+    void loadDashboard();
+  });
+
+  document.getElementById("btn-back-dashboard")?.addEventListener("click", () => {
+    state.view = "dashboard";
+    state.selectedWeddingId = null;
+    render();
+    void loadDashboard();
+  });
+
+  document.getElementById("btn-back-dashboard-err")?.addEventListener("click", () => {
+    state.view = "dashboard";
+    render();
+    void loadDashboard();
+  });
+
+  document.getElementById("btn-logout")?.addEventListener("click", async () => {
+    await adminApi.logout();
+    state = initialState();
+    render();
+  });
+
+  // Dashboard filters & actions
+  const searchInput = document.getElementById("dash-search") as HTMLInputElement | null;
+  searchInput?.addEventListener("input", () => {
+    state.searchQuery = searchInput.value;
+    render();
+    const el = document.getElementById("dash-search") as HTMLInputElement | null;
+    el?.focus();
+    el?.setSelectionRange(el.value.length, el.value.length);
+  });
+
+  const filterSel = document.getElementById("dash-status-filter") as HTMLSelectElement | null;
+  filterSel?.addEventListener("change", () => {
+    state.statusFilter = filterSel.value as AppState["statusFilter"];
+    render();
+  });
+
+  document.getElementById("btn-refresh-dashboard")?.addEventListener("click", () => {
+    void loadDashboard();
+  });
+
+  document.getElementById("btn-open-create")?.addEventListener("click", () => {
+    state.showCreateModal = true;
+    state.createError = null;
+    render();
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-open-wedding]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.openWedding;
+      if (id) void openWeddingDetail(id, "info");
+    });
+  });
+
+  // Create modal
+  const closeCreate = () => {
+    state.showCreateModal = false;
+    state.createError = null;
+    render();
+  };
+  document.getElementById("btn-close-create")?.addEventListener("click", closeCreate);
+  document.getElementById("btn-cancel-create")?.addEventListener("click", closeCreate);
+
+  const cwTitle = document.getElementById("cw-title") as HTMLInputElement | null;
+  const cwSlug = document.getElementById("cw-slug") as HTMLInputElement | null;
+  let slugTouched = false;
+  cwSlug?.addEventListener("input", () => {
+    slugTouched = true;
+  });
+  cwTitle?.addEventListener("input", () => {
+    if (!slugTouched && cwSlug) {
+      cwSlug.value = slugify(cwTitle.value);
+    }
+  });
+
+  document.getElementById("create-wedding-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    state.createLoading = true;
+    state.createError = null;
+    render();
+    try {
+      const title = (document.getElementById("cw-title") as HTMLInputElement).value.trim();
+      const slug = (document.getElementById("cw-slug") as HTMLInputElement).value.trim();
+      const brideName = (document.getElementById("cw-bride") as HTMLInputElement).value.trim();
+      const groomName = (document.getElementById("cw-groom") as HTMLInputElement).value.trim();
+      const brideParents = (document.getElementById("cw-bride-parents") as HTMLInputElement).value.trim();
+      const groomParents = (document.getElementById("cw-groom-parents") as HTMLInputElement).value.trim();
+      const story = (document.getElementById("cw-story") as HTMLTextAreaElement).value.trim();
+      const timezone = (document.getElementById("cw-timezone") as HTMLInputElement).value.trim();
+      const templateId = (document.getElementById("cw-template") as HTMLInputElement).value.trim();
+      const retentionDays = Number((document.getElementById("cw-retention") as HTMLInputElement).value) || 365;
+
+      const created = await adminApi.createWedding({
+        slug,
+        title,
+        brideName,
+        groomName,
+        timezone,
+        templateId,
+        templateVersion: "1",
+        theme: { accent: "#8C2D42", background: "#FAF6F1" },
+        draftContent: {
+          ...(brideParents ? { brideParents } : {}),
+          ...(groomParents ? { groomParents } : {}),
+          ...(story ? { story } : {}),
+        },
+        retentionDays,
+      });
+      state.showCreateModal = false;
+      state.createLoading = false;
+      showToast("ok", "Đã tạo bản nháp thiệp mới!");
+      await openWeddingDetail(created.wedding.id, "info");
+    } catch (err) {
+      state.createLoading = false;
+      state.createError = formatApiErrorVi(err);
+      render();
+    }
+  });
+
+  // Detail tabs & reload
+  const wid = state.selectedWeddingId;
+  document.getElementById("btn-reload-detail")?.addEventListener("click", () => {
+    if (wid) void openWeddingDetail(wid, state.detailTab);
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tab = btn.dataset.tab as DetailTab;
+      if (!wid || !tab) return;
+      state.detailTab = tab;
+      render();
+      void loadTabData(wid, tab);
+    });
+  });
+
+  // Info tab forms
+  document.getElementById("edit-wedding-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!wid) return;
+    try {
+      await adminApi.patchWedding(wid, {
+        title: (document.getElementById("ew-title") as HTMLInputElement).value.trim(),
+        timezone: (document.getElementById("ew-timezone") as HTMLInputElement).value.trim(),
+        brideName: (document.getElementById("ew-bride") as HTMLInputElement).value.trim(),
+        groomName: (document.getElementById("ew-groom") as HTMLInputElement).value.trim(),
+        templateId: (document.getElementById("ew-template-id") as HTMLInputElement).value.trim(),
+        theme: {
+          accent: (document.getElementById("ew-accent") as HTMLInputElement).value.trim(),
+          background: (document.getElementById("ew-bg") as HTMLInputElement).value.trim(),
+        },
+        draftContent: {
+          brideParents: (document.getElementById("ew-bride-parents") as HTMLInputElement).value.trim(),
+          groomParents: (document.getElementById("ew-groom-parents") as HTMLInputElement).value.trim(),
+          story: (document.getElementById("ew-story") as HTMLTextAreaElement).value.trim(),
+        },
+      });
+      showToast("ok", "Đã lưu nháp thành công!");
+      await openWeddingDetail(wid, "info");
+    } catch (err) {
+      showToast("err", formatApiErrorVi(err));
+    }
+  });
+
+  document.getElementById("btn-preview-dto")?.addEventListener("click", async () => {
+    if (!wid) return;
+    try {
+      const res = await adminApi.previewWedding(wid);
+      state.previewDtoModal = res.preview;
+      render();
+    } catch (err) {
+      showToast("err", formatApiErrorVi(err));
+    }
+  });
+
+  document.getElementById("btn-publish-wedding")?.addEventListener("click", async () => {
+    if (!wid) return;
+    try {
+      const res = await adminApi.publishWedding(wid);
+      showToast(
+        "ok",
+        `Đã Publish phiên bản #${res.revision.revisionNumber} (hạn tới ${formatVnDatetime(res.expiresAt)})`,
+      );
+      await openWeddingDetail(wid, "info");
+    } catch (err) {
+      showToast("err", formatApiErrorVi(err));
+    }
+  });
+
+  document.getElementById("add-event-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!wid) return;
+    try {
+      const mapsVal = (document.getElementById("ev-maps") as HTMLInputElement).value.trim();
+      const lunarVal = (document.getElementById("ev-lunar") as HTMLInputElement).value.trim();
+      await adminApi.upsertEvent(wid, {
+        slug: (document.getElementById("ev-slug") as HTMLInputElement).value.trim(),
+        side: (document.getElementById("ev-side") as HTMLSelectElement).value as "groom" | "bride" | "both",
+        title: (document.getElementById("ev-title") as HTMLInputElement).value.trim(),
+        localDatetime: (document.getElementById("ev-datetime") as HTMLInputElement).value.trim(),
+        timezone: state.detail?.wedding.timezone ?? "Asia/Ho_Chi_Minh",
+        venue: (document.getElementById("ev-venue") as HTMLInputElement).value.trim(),
+        address: (document.getElementById("ev-address") as HTMLInputElement).value.trim(),
+        mapsUrl: mapsVal || null,
+        lunarDateDisplay: lunarVal || null,
+        sortOrder: (state.detail?.events.length ?? 0) + 1,
+      });
+      showToast("ok", "Đã lưu sự kiện!");
+      await openWeddingDetail(wid, "info");
+    } catch (err) {
+      showToast("err", formatApiErrorVi(err));
+    }
+  });
+
+  // Expiry tab
+  document.querySelectorAll<HTMLElement>("[data-quick-extend]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!wid || !state.detail) return;
+      const days = Number(btn.dataset.quickExtend);
+      try {
+        const res = await adminApi.updateExpiry(wid, {
+          extendDays: days,
+          expectedVersion: state.detail.wedding.expiryVersion,
+        });
+        showToast("ok", `Đã gia hạn +${days} ngày (hạn mới: ${formatVnDatetime(res.expiresAt)})`);
+        await openWeddingDetail(wid, "expiry");
+      } catch (err) {
+        showToast("err", formatApiErrorVi(err));
+      }
+    });
+  });
+
+  document.getElementById("custom-extend-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!wid || !state.detail) return;
+    const days = Number((document.getElementById("ext-days") as HTMLInputElement).value);
+    try {
+      const res = await adminApi.updateExpiry(wid, {
+        extendDays: days,
+        expectedVersion: state.detail.wedding.expiryVersion,
+      });
+      showToast("ok", `Đã gia hạn +${days} ngày (expiryVersion=${res.expiryVersion})`);
+      await openWeddingDetail(wid, "expiry");
+    } catch (err) {
+      showToast("err", formatApiErrorVi(err));
+    }
+  });
+
+  document.getElementById("exact-expiry-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!wid || !state.detail) return;
+    const expiresAt = (document.getElementById("exact-iso") as HTMLInputElement).value.trim();
+    const confirmShorten = (document.getElementById("confirm-shorten") as HTMLInputElement).checked;
+    try {
+      const res = await adminApi.updateExpiry(wid, {
+        expiresAt,
+        confirmShorten,
+        expectedVersion: state.detail.wedding.expiryVersion,
+      });
+      showToast("ok", `Đã cập nhật mốc hết hạn mới: ${formatVnDatetime(res.expiresAt)}`);
+      await openWeddingDetail(wid, "expiry");
+    } catch (err) {
+      showToast("err", formatApiErrorVi(err));
+    }
+  });
+
+  // Import CSV & Share tab
+  const csvArea = document.getElementById("csv-textarea") as HTMLTextAreaElement | null;
+  csvArea?.addEventListener("input", () => {
+    state.csvText = csvArea.value;
+  });
+  const csvStrat = document.getElementById("csv-strategy") as HTMLSelectElement | null;
+  csvStrat?.addEventListener("change", () => {
+    state.csvDuplicateStrategy = csvStrat.value as "create_separate" | "overwrite_existing";
+  });
+  const csvIdem = document.getElementById("csv-idem-key") as HTMLInputElement | null;
+  csvIdem?.addEventListener("input", () => {
+    state.csvIdempotencyKey = csvIdem.value;
+  });
+
+  document.getElementById("btn-fill-sample-csv")?.addEventListener("click", async () => {
+    const slug = state.detail?.events[0]?.slug ?? "tiec-chinh";
+    state.csvText = [
+      "display_name,salutation,party_size_limit,event_slugs",
+      `Nguyễn Văn Mẫu A,Thân mời,2,${slug}`,
+      `Trần Thị Mẫu B,Kính mời,3,${slug}`,
+      `Lê Hoàng Mẫu C,Thân mời,1,${slug}`,
+    ].join("\n");
+    state.csvIdempotencyKey = `admin-${await sha256ShortHex(state.csvText)}`;
+    render();
+  });
+
+  document.getElementById("csv-file-input")?.addEventListener("change", async (e) => {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    state.csvText = await file.text();
+    state.csvIdempotencyKey = `admin-${await sha256ShortHex(state.csvText)}`;
+    render();
+  });
+
+  document.getElementById("btn-regen-idem")?.addEventListener("click", () => {
+    state.csvIdempotencyKey = `admin-${crypto.randomUUID().slice(0, 12)}`;
+    render();
+  });
+
+  document.getElementById("btn-csv-preview")?.addEventListener("click", async () => {
+    if (!wid || !state.csvText.trim()) {
+      showToast("err", "Vui lòng nhập hoặc tải file CSV trước.");
+      return;
+    }
+    state.csvLoading = true;
+    render();
+    try {
+      if (!state.csvIdempotencyKey.trim()) {
+        state.csvIdempotencyKey = `admin-${await sha256ShortHex(state.csvText.trim())}`;
+      }
+      state.csvPreview = await adminApi.previewCsv(wid, state.csvText);
+    } catch (err) {
+      showToast("err", formatApiErrorVi(err));
+    } finally {
+      state.csvLoading = false;
+      render();
+    }
+  });
+
+  document.getElementById("btn-csv-commit")?.addEventListener("click", async () => {
+    if (!wid || !state.csvText.trim()) {
+      showToast("err", "Vui lòng nhập nội dung CSV trước.");
+      return;
+    }
+    state.csvLoading = true;
+    render();
+    try {
+      const idemKey =
+        state.csvIdempotencyKey.trim() || `admin-${await sha256ShortHex(state.csvText.trim())}`;
+      state.csvIdempotencyKey = idemKey;
+      state.csvCommit = await adminApi.commitCsv(wid, {
+        csv: state.csvText,
+        idempotencyKey: idemKey,
+        duplicateStrategy: state.csvDuplicateStrategy,
+      });
+      showToast(
+        "ok",
+        state.csvCommit.idempotentReplay
+          ? "Gửi lặp an toàn — không tạo trùng khách!"
+          : `Đã import ${state.csvCommit.invites.length} khách & tạo link riêng!`,
+      );
+      await loadTabData(wid, "import");
+    } catch (err) {
+      showToast("err", formatApiErrorVi(err));
+    } finally {
+      state.csvLoading = false;
+      render();
+    }
+  });
+
+  const shareTpl = document.getElementById("share-template") as HTMLTextAreaElement | null;
+  shareTpl?.addEventListener("input", () => {
+    state.shareTemplate = shareTpl.value;
+  });
+
+  document.getElementById("btn-generate-bulk-share")?.addEventListener("click", async () => {
+    if (!wid) return;
+    const inviteIds = (state.guestsData?.guests ?? [])
+      .map((g) => g.activeInviteId)
+      .filter((id): id is string => Boolean(id))
+      .slice(0, 50);
+    if (inviteIds.length === 0) return;
+    state.deliveryLoading = true;
+    render();
+    try {
+      const res = await adminApi.previewDeliveries(wid, inviteIds, state.shareTemplate);
+      state.deliveryPreviews = res.previews;
+      showToast("ok", `Đã tạo ${res.previews.length} lời mời sẵn sàng copy.`);
+    } catch (err) {
+      showToast("err", formatApiErrorVi(err));
+    } finally {
+      state.deliveryLoading = false;
+      render();
+    }
+  });
+
+  document.getElementById("btn-copy-all-shares")?.addEventListener("click", () => {
+    const combined = state.deliveryPreviews
+      .map((p) => `[${p.displayName}]\n${p.messageText}`)
+      .join("\n\n---\n\n");
+    void copyTextSafe(combined, `${state.deliveryPreviews.length} lời mời`);
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-copy-share-idx]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const item = state.deliveryPreviews[Number(btn.dataset.copyShareIdx)];
+      if (item) void copyTextSafe(item.messageText, `lời mời cho ${item.displayName}`);
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-mark-shared-idx]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!wid) return;
+      const item = state.deliveryPreviews[Number(btn.dataset.markShareIdx ?? btn.dataset.markSharedIdx)];
+      if (!item) return;
+      try {
+        await adminApi.markSharedManually(wid, {
+          inviteId: item.inviteId,
+          idempotencyKey: `share-${item.inviteId}`,
+          messagePreview: item.messageText.slice(0, 500),
+        });
+        showToast("ok", `Đã đánh dấu chia sẻ thủ công cho ${item.displayName}`);
+        await loadTabData(wid, "import");
+      } catch (err) {
+        showToast("err", formatApiErrorVi(err));
+      }
+    });
+  });
+
+  // Guests tab actions
+  document.getElementById("btn-guests-prev")?.addEventListener("click", () => {
+    if (wid && state.guestsPage > 1) {
+      state.guestsPage--;
+      void loadTabData(wid, "guests");
+    }
+  });
+  document.getElementById("btn-guests-next")?.addEventListener("click", () => {
+    if (wid) {
+      state.guestsPage++;
+      void loadTabData(wid, "guests");
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-reveal-invite]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!wid) return;
+      const inviteId = btn.dataset.revealInvite!;
+      const guestName = btn.dataset.guestName ?? "Khách mời";
+      try {
+        const res = await adminApi.inviteAction(wid, { action: "reveal_link", inviteId });
+        if (res.invite) {
+          state.revealedLinkModal = {
+            inviteId: res.invite.inviteId,
+            inviteUrl: res.invite.inviteUrl,
+            guestName,
+          };
+          render();
+        }
+      } catch (err) {
+        showToast("err", formatApiErrorVi(err));
+      }
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-reissue-guest]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!wid) return;
+      try {
+        await adminApi.inviteAction(wid, { action: "reissue", guestId: btn.dataset.reissueGuest! });
+        showToast("ok", "Đã xoay link mời mới (link cũ bị thu hồi, RSVP vẫn giữ nguyên).");
+        await loadTabData(wid, "guests");
+      } catch (err) {
+        showToast("err", formatApiErrorVi(err));
+      }
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-issue-guest]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!wid) return;
+      try {
+        await adminApi.inviteAction(wid, { action: "issue", guestId: btn.dataset.issueGuest! });
+        showToast("ok", "Đã cấp link mời mới!");
+        await loadTabData(wid, "guests");
+      } catch (err) {
+        showToast("err", formatApiErrorVi(err));
+      }
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-revoke-invite]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!wid) return;
+      try {
+        await adminApi.inviteAction(wid, { action: "revoke", inviteId: btn.dataset.revokeInvite! });
+        showToast("ok", "Đã thu hồi link mời.");
+        await loadTabData(wid, "guests");
+      } catch (err) {
+        showToast("err", formatApiErrorVi(err));
+      }
+    });
+  });
+
+  // Responses & CSV Export
+  document.querySelectorAll<HTMLElement>("[data-export-csv]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!wid) return;
+      const type = btn.dataset.exportCsv as "guests" | "rsvps" | "wishes";
+      try {
+        const { blob, filename } = await adminApi.downloadCsvExport(wid, type);
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        showToast("ok", `Đã tải xuống ${filename}`);
+      } catch (err) {
+        showToast("err", formatApiErrorVi(err));
+      }
+    });
+  });
+
+  // Extra modals
+  document.getElementById("btn-close-preview")?.addEventListener("click", () => {
+    state.previewDtoModal = null;
+    render();
+  });
+  document.getElementById("btn-close-reveal")?.addEventListener("click", () => {
+    state.revealedLinkModal = null;
+    render();
+  });
+  document.getElementById("btn-copy-revealed-link")?.addEventListener("click", () => {
+    if (state.revealedLinkModal) {
+      void copyTextSafe(state.revealedLinkModal.inviteUrl, "link mời");
+    }
+  });
+}
+
+render();

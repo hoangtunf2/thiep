@@ -1,0 +1,21 @@
+{
+  "name": "wedding-admin-v1",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Wedding Admin V1 — Standalone static web console for Wedding Core API (Cloudflare Free Tier)",
+  "scripts": {
+    "dev": "vite --port 5173",
+    "typecheck": "tsc --noEmit",
+    "build": "vite build",
+    "test": "vitest run",
+    "deploy:preview:dry-run": "wrangler deploy --config wrangler.jsonc --dry-run",
+    "deploy:preview": "wrangler deploy --config wrangler.jsonc"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.3",
+    "vite": "^6.2.0",
+    "vitest": "^3.1.0",
+    "wrangler": "^4.177.0"
+  }
+}
