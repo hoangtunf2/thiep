@@ -15,8 +15,8 @@ import {
   WidthType,
 } from "docx";
 
-const CODE_SHA = "4be2f9b";
-const WORKER_VERSION = "b1d97d16-1d59-459b-bb94-d0c667540f34";
+const CODE_SHA = "12f9d2c";
+const WORKER_VERSION = "3f5eecac-87a0-4ee5-beb5-9bb9702206ab";
 const BORDER_COLOR = "CBD5E1";
 const PRIMARY_HEX = "9F1239";
 const NAVY_HEX = "1E293B";
@@ -26,21 +26,21 @@ const PASS_HEX = "15803D";
 function h1(text) {
   return new Paragraph({
     heading: HeadingLevel.HEADING_1,
-    spacing: { before: 220, after: 90 },
-    children: [new TextRun({ text, bold: true, size: 25, color: PRIMARY_HEX, font: "Segoe UI" })],
+    spacing: { before: 210, after: 85 },
+    children: [new TextRun({ text, bold: true, size: 24, color: PRIMARY_HEX, font: "Segoe UI" })],
   });
 }
 
 function p(text, opts) {
   return new Paragraph({
-    spacing: { after: 75 },
+    spacing: { after: 70 },
     children: [
       new TextRun({
         text,
         bold: opts?.bold,
         italics: opts?.italic,
         color: opts?.color ?? NAVY_HEX,
-        size: 19,
+        size: 18,
         font: "Segoe UI",
       }),
     ],
@@ -50,10 +50,10 @@ function p(text, opts) {
 function bullet(lead, detail) {
   return new Paragraph({
     bullet: { level: 0 },
-    spacing: { after: 55 },
+    spacing: { after: 50 },
     children: [
-      new TextRun({ text: lead, bold: true, size: 19, color: "0F172A", font: "Segoe UI" }),
-      new TextRun({ text: detail, size: 19, color: "334155", font: "Segoe UI" }),
+      new TextRun({ text: lead, bold: true, size: 18, color: "0F172A", font: "Segoe UI" }),
+      new TextRun({ text: detail, size: 18, color: "334155", font: "Segoe UI" }),
     ],
   });
 }
@@ -61,7 +61,7 @@ function bullet(lead, detail) {
 function cell(text, opts) {
   return new TableCell({
     shading: opts?.fill ? { type: ShadingType.CLEAR, color: "auto", fill: opts.fill } : undefined,
-    margins: { top: 80, bottom: 80, left: 110, right: 110 },
+    margins: { top: 75, bottom: 75, left: 105, right: 105 },
     children: [
       new Paragraph({
         spacing: { after: 0 },
@@ -109,15 +109,15 @@ const doc = new Document({
           spacing: { after: 60 },
           children: [
             new TextRun({
-              text: "BÁO CÁO BÀN GIAO NGHIỆM THU — WEDDING ADMIN V1 UX POLISH",
+              text: "BÁO CÁO BÀN GIAO (VÒNG 2) — WEDDING ADMIN V1 UX POLISH & FIX P0",
               bold: true,
-              size: 30,
+              size: 28,
               color: PRIMARY_HEX,
               font: "Segoe UI",
             }),
           ],
         }),
-        p("Dành cho nhân viên studio không chuyên kỹ thuật — Đã kiểm thử thực tế trên Chrome (Desktop 1366×768 & Mobile 390×844)", {
+        p("Khắc phục dứt điểm lỗi chặn P0 Lưu nháp → Phát hành & tinh chỉnh giao diện Desktop Studio cao cấp (1366×768 và 1440×900)", {
           italic: true,
           color: "475569",
         }),
@@ -126,60 +126,42 @@ const doc = new Document({
         makeTable(
           ["Hạng mục", "Giá trị xác nhận"],
           [
-            ["Repository duy nhất", "https://github.com/hoangtunf2/thiep.git (không push repo cũ backup)"],
-            ["Nhánh Git", "feat/admin-v1-ux-polish (tách từ feat/admin-v1 @ 0793d2b, không merge main)"],
+            ["Repository duy nhất", "https://github.com/hoangtunf2/thiep.git (không push backup, không merge main)"],
+            ["Nhánh Git", "feat/admin-v1-ux-polish"],
             ["Code Commit SHA", CODE_SHA],
             ["Live Admin Preview", `https://wedding-admin-preview.wedding-core.workers.dev (Version ${WORKER_VERSION})`],
-            ["Bindings Admin Worker", "Chỉ gắn env.ASSETS (0 D1, 0 secrets, strict CSP script-src/style-src 'self')"],
-            ["Live Core API Preview", "https://wedding-core-preview.wedding-core.workers.dev (giữ nguyên 100%, 0 thay đổi)"],
-            ["Dữ liệu kiểm thử", "100% dữ liệu giả lập (synthetic), chưa gửi SMS/Messenger thật"],
+            ["Bundle Live JS / CSS", "index-CGlL61SK.js (105.22 kB) · index-FaqXbfwX.css (19.74 kB), chỉ gắn env.ASSETS"],
+            ["Core API Preview", "https://wedding-core-preview.wedding-core.workers.dev (giữ nguyên 100%, 0 thay đổi)"],
           ],
         ),
 
-        h1("2. Chi tiết 6 hạng mục cải tiến UI/UX theo góp ý của Dot"),
+        h1("2. Khắc phục lỗi chặn P0 — Luồng Lưu nháp → Phát hành"),
+        bullet("Bắt ngữ cảnh trước mọi await: ", "btn-publish-wedding chốt startSessionGen, targetWid và draftMutationVersion trước khi gọi saveCurrentWeddingDraft; kiểm tra lại toàn bộ ngữ cảnh trước và sau khi phát hành."),
+        bullet("Bảo vệ tầng API (expectedSessionGen): ", "Bổ sung expectedSessionGen vào adminApi.patchWedding và adminApi.publishWedding; nếu phiên thay đổi, yêu cầu tự hủy trước khi gọi fetch (0 API call dưới phiên mới)."),
+        bullet("Kết quả lưu theo phiên bản nháp & giữ sửa đổi mới: ", "saveCurrentWeddingDraft trả về SaveDraftOutcome (ok, savedDraftVersion, hasNewerEdits); nếu người dùng gõ thêm trong lúc đang lưu, không xóa cờ hasUnsavedChanges và không phát hành nhầm bản cũ."),
+        bullet("Khóa nút & chống nhấn lặp: ", "Thêm state.publishingWedding khóa nút Lưu nháp / Xem trước dữ liệu / Phát hành khi đang xử lý."),
+        bullet("Unit tests bổ sung (13/13 PASS): ", "Mô phỏng đủ 5 tình huống: đổi phiên trong lúc lưu A (0 fetch), đổi thiệp A→B, lỗi lưu nháp, gõ sửa đổi mới trong lúc lưu, và phát hành hợp lệ đúng startSessionGen."),
+
+        h1("3. Tinh chỉnh giao diện Studio cao cấp trên Desktop (1366×768 & 1440×900)"),
         makeTable(
-          ["Khu vực", "Cải tiến đã hoàn thiện"],
+          ["Hạng mục Dot yêu cầu", "Kết quả thực hiện (12f9d2c)"],
           [
-            [
-              "1. Đăng nhập",
-              "Bỏ API Endpoint và giải thích Bearer/RAM/localStorage khỏi luồng chính; thêm nút Hiện/Ẩn mật khẩu, nút Đăng nhập full-width, nhãn 'Môi trường thử nghiệm — chưa gửi thật'; gom thông tin kỹ thuật vào <details>Thông tin kỹ thuật (nâng cao)</details>.",
-            ],
-            [
-              "2. Điều hướng & Tổng quan",
-              "Sidebar rõ 3 mục (Tổng quan, Thiệp cưới, Tạo tài khoản cho quản trị viên + nút + Tạo thiệp); 4 thẻ KPI tiếng Việt; tìm kiếm + lọc trạng thái nằm gọn 1 hàng trên Desktop 1366×768; bảng ẩn slug và đổi nhãn vai trò tiếng Việt.",
-            ],
-            [
-              "3. Chi tiết thiệp (6 tab)",
-              "Header thống nhất (Lưu nháp / Xem trước / Phát hành) + nhãn 'Có thay đổi chưa lưu' + xác nhận trước khi rời trang. 6 tab thân thiện: Thông tin cặp đôi, Lịch cưới & địa điểm, Giao diện, Khách mời, Thời hạn thiệp, Phản hồi.",
-            ],
-            [
-              "4. Khách mời & Nhập CSV",
-              "Quy trình 3 bước rõ ràng (Tải danh sách → Kiểm tra danh sách → Xác nhận tạo link), nút Tải file CSV mẫu, form thêm 1 khách gọn; ẩn ô dán CSV thô, idempotencyKey và chiến lược trùng lặp vào <details>Tùy chọn nâng cao</details>. Giữ nguyên bảo vệ A→B (csvOpGen).",
-            ],
-            [
-              "5. Thời hạn thiệp",
-              "Chọn ngày giờ trực tiếp theo Giờ Việt Nam (UTC+7) bằng datetime-local, hiển thị khung so sánh Mốc cũ → Mốc mới trực quan, giữ xác nhận rút ngắn hạn; gom UTC & expiryVersion vào <details>.",
-            ],
-            [
-              "6. Phản hồi & Tài khoản",
-              "Thay thuật ngữ RSVP bằng 'Xác nhận tham dự', 4 thẻ thống kê + 4 sub-tab (Tham dự / Không tham dự / Chưa chắc / Lời chúc) + 1 dropdown và 1 nút Xuất danh sách. Đổi tên màn hình tài khoản thành 'Tạo tài khoản' trung thực theo API hiện có.",
-            ],
+            ["Desktop-first (1366×768 & 1440×900)", "Ưu tiên danh sách thiệp, tìm kiếm, lọc và lối tắt Sắp hết hạn trên Dashboard; nén 4 KPI thành 1 dải gọn (.kpi-strip)."],
+            ["Sidebar 220–232px & 1 CTA chính", "Sidebar thu gọn còn 228px; xóa nút đỏ lặp ở sidebar, mỗi màn chỉ giữ duy nhất 1 CTA chính màu đỏ rượu (#9F1239)."],
+            ["Header chi tiết không lặp", "Topbar dùng breadcrumb nhẹ (← Thiệp cưới / Tiêu đề thiệp); tên cặp đôi là tiêu đề duy nhất, trạng thái và hạn nằm ngay bên dưới."],
+            ["Phân cấp thị giác tinh gọn", "Giảm khung viền/bóng, xóa dải gradient trên mọi KPI; dùng nền kem dịu #FAF8F5 + thẻ trắng, chữ navy #1E293B, bo góc 8–12px, icon 16–18px."],
+            ["Nhập khách 3 bước gọn", "Stepper ngang nhỏ gọn (.stepper-compact), chỉ hiện duy nhất 1 CTA bước tiếp theo (Kiểm tra danh sách → Xác nhận tạo link mời); bảng xem trước đặt ngay bên dưới."],
+            ["Xem trước & Phản hồi", "Đổi nút thành 'Xem trước dữ liệu'. Tab Phản hồi phân biệt rõ 'khách' và 'người dự tiệc', thêm cột 'Chờ trả lời' và hỗ trợ phân trang thật (Trang trước / Trang sau)."],
           ],
         ),
 
-        h1("3. Kết quả kiểm thử tự động & Responsive thực tế"),
-        bullet("Admin Unit Tests & Build: ", "tsc --noEmit 0 lỗi; 11/11 unit tests PASS (giữ nguyên 10 test R1–R3 + bổ sung test chuyển đổi giờ VN UTC+7 và nhãn vai trò); vite build PASS.", ),
-        bullet("Core API Regression: ", "tsc --noEmit 0 lỗi; 21/21 file, 76/76 tests PASS (0 thay đổi backend / D1 / Cron)."),
-        bullet("Responsive 1366×768 & 390×844 (Chrome Headless E2E): ", "Toàn bộ màn hình đạt overflow = false, chữ thân bài 15px (chuẩn 14–16px), chiều cao nút tối thiểu 44px."),
-        bullet("Bảo mật & CSP: ", "Đã chuyển toàn bộ style layout sang CSS thuần (tương thích strict style-src 'self'), 0 console error, 0 exception, localStorage = 0, sessionStorage = 0."),
-        bullet("Google Maps chỉ đường: ", "Xác minh URL https://www.google.com/maps/dir/?api=1&destination=... mở tab mới trên cả Desktop & Mobile, không nhúng bản đồ và không dùng API key."),
-        bullet("Tài khoản thử nghiệm: ", "Đã xác minh đăng xuất sạch và đăng nhập/đăng xuất thành công bằng tài khoản thử nghiệm Hoàng Studio (Preview)."),
+        h1("4. Kết quả kiểm thử & Bộ ảnh Desktop"),
+        bullet("Admin Unit Tests & Build: ", "tsc --noEmit 0 lỗi · 13/13 unit tests PASS · vite build PASS."),
+        bullet("Core API Regression: ", "tsc --noEmit 0 lỗi · 21/21 file, 76/76 tests PASS (0 thay đổi backend/D1/Cron)."),
+        bullet("Chrome Headless E2E (1366×768 & 1440×900): ", "overflow = false, bodyFont = 15px, minBtnHeight = 44px, sidebar = 228px, 1 primary CTA trên Dashboard, 0 lỗi console/CSP/exception, localStorage = 0, sessionStorage = 0."),
+        bullet("Ảnh Desktop (docs/screenshots/after/): ", "01-login-desktop.png, 03-dashboard-desktop.png (1366×768), 03-dashboard-1440x900.png (1440×900), 04-detail-couple-desktop.png, 05-detail-expiry-desktop.png, 06-detail-guests-desktop.png, 07-detail-responses-desktop.png, 08-admin-users-desktop.png."),
 
-        h1("4. Danh sách ảnh chụp đối chiếu Trước / Sau (trong repository)"),
-        bullet("Ảnh Trước (docs/screenshots/before/): ", "01-login-desktop.png, 02-login-mobile.png, 03-dashboard-desktop.png, 04-detail-info-desktop.png, 05-detail-expiry-desktop.png, 06-detail-import-desktop.png, 07-detail-responses-desktop.png, 08-admin-users-desktop.png."),
-        bullet("Ảnh Sau (docs/screenshots/after/): ", "01-login-desktop.png, 02-login-mobile.png, 03-dashboard-desktop.png, 04-detail-couple-desktop.png, 05-detail-expiry-desktop.png, 06-detail-guests-desktop.png, 07-detail-responses-desktop.png, 08-admin-users-desktop.png, 09-dashboard-mobile.png."),
-
-        p("Kết luận: Sẵn sàng để Dot nghiệm thu UI/UX trên bản preview (không merge main, chưa bật gửi thật).", {
+        p("Kết luận: Đã đóng lỗi chặn P0 và hoàn thiện tinh chỉnh giao diện Desktop cao cấp. Sẵn sàng để Dot nghiệm thu lại bản preview (chưa merge main, chưa gửi thật, chưa dùng dữ liệu khách thật).", {
           bold: true,
           color: PASS_HEX,
         }),
