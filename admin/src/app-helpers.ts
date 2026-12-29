@@ -1,4 +1,4 @@
-import type { WeddingListItem } from "./types";
+import type { RsvpsResponse, WeddingListItem } from "./types";
 
 export interface DashboardMetricsResult {
   status: "loading" | "ready" | "error";
@@ -141,18 +141,25 @@ export interface SaveDraftOutcome {
 }
 
 export type PublishGuardedOutcome<T> =
-  | { status: "published"; result: T }
+  | {
+      status: "published";
+      result: T;
+      publishedDraftVersion: number;
+      hasNewerEditsAfterPublish: boolean;
+    }
   | { status: "aborted_context" }
   | { status: "save_failed" }
   | { status: "newer_edits_pending" };
 
 /**
- * Context-guarded Save -> Publish pipeline (Dot UI Polish P0 fix).
+ * Context-guarded Save -> Publish pipeline (Dot UI Polish P0 + R2 P0/1 fix).
  * - Captures sessionGeneration, weddingId, and draftVersion BEFORE any await.
  * - If unsaved changes exist, saves that exact draft snapshot first and verifies
  *   save succeeded, context is still unchanged (same session + same wedding),
  *   and no newer user edits arrived while saving before calling `publishFn`.
- * - NEVER invokes `publishFn` under a different session or different wedding.
+ * - After `publishFn` resolves (deferred ACK), checks whether newer user edits
+ *   arrived during publish (`hasNewerEditsAfterPublish`) so callers preserve
+ *   the newer draft and dirty state without overwriting or auto-republishing.
  */
 export async function executePublishWeddingGuarded<T>(
   params: {
@@ -171,7 +178,7 @@ export async function executePublishWeddingGuarded<T>(
     return { status: "aborted_context" };
   }
 
-  const versionBeforeSave = deps.getDraftVersion();
+  let versionToPublish = deps.getDraftVersion();
 
   if (params.hasUnsavedChanges) {
     const saveRes = await deps.saveDraft(params.weddingId, params.startSessionGen);
@@ -184,7 +191,8 @@ export async function executePublishWeddingGuarded<T>(
     if (saveRes.hasNewerEdits || deps.getDraftVersion() !== saveRes.savedDraftVersion) {
       return { status: "newer_edits_pending" };
     }
-  } else if (deps.getDraftVersion() !== versionBeforeSave) {
+    versionToPublish = saveRes.savedDraftVersion;
+  } else if (deps.getDraftVersion() !== versionToPublish) {
     return { status: "newer_edits_pending" };
   }
 
@@ -196,5 +204,111 @@ export async function executePublishWeddingGuarded<T>(
   if (!deps.isContextStillValid()) {
     return { status: "aborted_context" };
   }
-  return { status: "published", result };
+
+  const hasNewerEditsAfterPublish = deps.getDraftVersion() !== versionToPublish;
+  return {
+    status: "published",
+    result,
+    publishedDraftVersion: versionToPublish,
+    hasNewerEditsAfterPublish,
+  };
+}
+
+export interface EventResponseBreakdown {
+  eventId: string;
+  eventTitle: string;
+  attendingCount: number;
+  declinedCount: number;
+  maybeCount: number;
+  attendingPartySize: number;
+}
+
+export interface ResponseMetricsSummary {
+  /** Exact all-pages totals aggregated from API `summaryByEvent` (responses per event, NOT distinct guests). */
+  attendingResponses: number;
+  declinedResponses: number;
+  maybeResponses: number;
+  attendingPeople: number;
+  totalResponses: number;
+  /** Distinct guest counts when accurately determinable from available API data; null when multi-event paginated. */
+  distinctRespondedGuests: number | null;
+  pendingGuests: number | null;
+  pendingScopeNote: string;
+  perEvent: EventResponseBreakdown[];
+  isMultiEvent: boolean;
+}
+
+/**
+ * Computes honest response metrics using API `summaryByEvent` (all pages) and distinct `guestId`s
+ * without fabricating distinct-guest totals when a multi-event wedding spans multiple RSVP pages.
+ */
+export function computeResponseMetrics(params: {
+  rsvpsData: RsvpsResponse | null;
+  totalGuests: number | null;
+  eventCount: number;
+  eventTitlesById?: Record<string, string>;
+}): ResponseMetricsSummary {
+  const { rsvpsData, totalGuests, eventCount, eventTitlesById = {} } = params;
+  const summaryRows = rsvpsData?.summaryByEvent ?? [];
+  const pageRsvps = rsvpsData?.rsvps ?? [];
+  const totalResponses = rsvpsData?.total ?? pageRsvps.length;
+
+  const attendingResponses = summaryRows.reduce((acc, s) => acc + s.attendingCount, 0);
+  const declinedResponses = summaryRows.reduce((acc, s) => acc + s.declinedCount, 0);
+  const maybeResponses = summaryRows.reduce((acc, s) => acc + s.maybeCount, 0);
+  const attendingPeople = summaryRows.reduce((acc, s) => acc + s.attendingPartySize, 0);
+
+  const perEvent: EventResponseBreakdown[] = summaryRows.map((s) => ({
+    eventId: s.eventId,
+    eventTitle: eventTitlesById[s.eventId] ?? s.eventId,
+    attendingCount: s.attendingCount,
+    declinedCount: s.declinedCount,
+    maybeCount: s.maybeCount,
+    attendingPartySize: s.attendingPartySize,
+  }));
+
+  const isMultiEvent = Math.max(eventCount, summaryRows.length) > 1;
+  const allResponsesLoaded = pageRsvps.length >= totalResponses;
+
+  let distinctRespondedGuests: number | null = null;
+  let pendingGuests: number | null = null;
+  let pendingScopeNote = "Chưa có tổng khách mời";
+
+  if (totalGuests !== null) {
+    if (allResponsesLoaded) {
+      distinctRespondedGuests = new Set(pageRsvps.map((r) => r.guestId)).size;
+      pendingGuests = Math.max(0, totalGuests - distinctRespondedGuests);
+      pendingScopeNote = `${distinctRespondedGuests}/${totalGuests} khách đã trả lời`;
+    } else if (!isMultiEvent) {
+      // Single-event wedding: at most 1 RSVP per guest
+      distinctRespondedGuests = Math.min(totalGuests, totalResponses);
+      pendingGuests = Math.max(0, totalGuests - distinctRespondedGuests);
+      pendingScopeNote = `1 sự kiện · ${distinctRespondedGuests}/${totalGuests} khách đã trả lời`;
+    } else {
+      distinctRespondedGuests = null;
+      pendingGuests = null;
+      pendingScopeNote = `Nhiều buổi (${totalResponses} lượt / ${totalGuests} khách) — xem chi tiết theo từng buổi`;
+    }
+  }
+
+  return {
+    attendingResponses,
+    declinedResponses,
+    maybeResponses,
+    attendingPeople,
+    totalResponses,
+    distinctRespondedGuests,
+    pendingGuests,
+    pendingScopeNote,
+    perEvent,
+    isMultiEvent,
+  };
+}
+
+/**
+ * Pagination bar MUST remain visible whenever total > 0, even if the active status sub-tab
+ * has 0 matching rows on the current page (e.g. Page 1 has only "declined" while viewing "attending").
+ */
+export function shouldShowRsvpPagination(rsvpsData: RsvpsResponse | null): boolean {
+  return Boolean(rsvpsData && rsvpsData.total > 0);
 }

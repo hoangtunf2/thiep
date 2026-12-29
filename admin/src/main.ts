@@ -4,9 +4,11 @@ import { icons } from "./icons";
 import {
   aggregateDashboardMetrics,
   buildCsvPreviewBindingKey,
+  computeResponseMetrics,
   executeCsvCommitGuarded,
   executePublishWeddingGuarded,
   readCsvFileGuarded,
+  shouldShowRsvpPagination,
   type DashboardMetricsResult,
   type SaveDraftOutcome,
 } from "./app-helpers";
@@ -443,7 +445,11 @@ async function loadDashboard(): Promise<void> {
   if (!isStale()) render();
 }
 
-async function openWeddingDetail(weddingId: string, tab: DetailTab = "couple"): Promise<void> {
+async function openWeddingDetail(
+  weddingId: string,
+  tab: DetailTab = "couple",
+  opts?: { preserveDirtyDraft?: boolean },
+): Promise<void> {
   const reqSessionGen = sessionStore.getGeneration();
   const reqGen = ++detailReqGen;
   detailAbort?.abort();
@@ -452,6 +458,7 @@ async function openWeddingDetail(weddingId: string, tab: DetailTab = "couple"): 
   const signal = detailAbort.signal;
 
   const isSwitchingWedding = state.selectedWeddingId !== weddingId;
+  const loadDraftVersion = state.draftMutationVersion;
   state.view = "detail";
   state.selectedWeddingId = weddingId;
   state.detailTab = tab;
@@ -471,9 +478,17 @@ async function openWeddingDetail(weddingId: string, tab: DetailTab = "couple"): 
   try {
     const detail = await adminApi.getWedding(weddingId, signal);
     if (isStale()) return;
+    const keepCurrentDraft =
+      Boolean(opts?.preserveDirtyDraft) ||
+      (!isSwitchingWedding &&
+        state.editDraft !== null &&
+        (state.hasUnsavedChanges || state.draftMutationVersion !== loadDraftVersion));
+
     state.detail = detail;
-    state.editDraft = draftFromDetail(detail);
-    state.hasUnsavedChanges = false;
+    if (!keepCurrentDraft) {
+      state.editDraft = draftFromDetail(detail);
+      state.hasUnsavedChanges = false;
+    }
     state.exactVnDatetimeDraft = isoToVnDatetimeLocal(detail.wedding.expiresAt);
     state.confirmShortenChecked = false;
     state.detailLoading = false;
@@ -1004,7 +1019,7 @@ function renderCreateModal(): string {
 
 function renderCoupleTab(locked: boolean, canWrite: boolean): string {
   const d = state.editDraft!;
-  const dis = locked || !canWrite ? "disabled" : "";
+  const dis = locked || !canWrite || state.savingDraft || state.publishingWedding ? "disabled" : "";
   return `
     <div class="card">
       <h3>Thông tin cặp đôi &amp; hai họ</h3>
@@ -1149,7 +1164,7 @@ function renderScheduleTab(detail: WeddingDetailResponse, locked: boolean, canWr
 
 function renderAppearanceTab(locked: boolean, canWrite: boolean): string {
   const d = state.editDraft!;
-  const dis = locked || !canWrite ? "disabled" : "";
+  const dis = locked || !canWrite || state.savingDraft || state.publishingWedding ? "disabled" : "";
   return `
     <div class="card">
       <h3>Giao diện &amp; phong cách thiệp</h3>
@@ -1609,16 +1624,24 @@ function renderResponsesTab(): string {
   const wData = state.wishesData;
   const allRsvps = rData?.rsvps ?? [];
   const allWishes = wData?.wishes ?? [];
-  const attendingList = allRsvps.filter((r) => r.status === "attending");
-  const declinedList = allRsvps.filter((r) => r.status === "declined");
-  const maybeList = allRsvps.filter((r) => r.status === "maybe");
-  const totalAttendingPeople = attendingList.reduce((acc, r) => acc + r.partySize, 0);
-  const totalRsvpCount = rData?.total ?? allRsvps.length;
-  const totalGuests = state.responsesGuestTotal;
-  const pendingCount = totalGuests !== null ? Math.max(0, totalGuests - totalRsvpCount) : null;
+  const attendingPageRows = allRsvps.filter((r) => r.status === "attending");
+  const declinedPageRows = allRsvps.filter((r) => r.status === "declined");
+  const maybePageRows = allRsvps.filter((r) => r.status === "maybe");
+
+  const eventTitlesById: Record<string, string> = {};
+  for (const ev of state.detail?.events ?? []) {
+    eventTitlesById[ev.id] = ev.title;
+  }
+  const metrics = computeResponseMetrics({
+    rsvpsData: rData,
+    totalGuests: state.responsesGuestTotal,
+    eventCount: state.detail?.events.length ?? 0,
+    eventTitlesById,
+  });
 
   const rsvpTotalPages = Math.max(1, Math.ceil((rData?.total ?? 0) / (rData?.limit ?? 25)));
   const wishTotalPages = Math.max(1, Math.ceil((wData?.total ?? 0) / (wData?.limit ?? 25)));
+  const showRsvpPagination = shouldShowRsvpPagination(rData);
 
   return `
     <div class="card">
@@ -1637,23 +1660,23 @@ function renderResponsesTab(): string {
       <div class="kpi-strip kpi-strip-5">
         <div class="kpi-cell">
           <div class="kpi-cell-label">Tham dự</div>
-          <div class="kpi-cell-val">${attendingList.length} khách</div>
-          <div class="kpi-cell-sub">${totalAttendingPeople} người dự tiệc</div>
+          <div class="kpi-cell-val">${metrics.attendingResponses} lượt</div>
+          <div class="kpi-cell-sub">${metrics.attendingPeople} người dự tiệc${metrics.isMultiEvent ? " · theo buổi" : ""}</div>
         </div>
         <div class="kpi-cell">
           <div class="kpi-cell-label">Không tham dự</div>
-          <div class="kpi-cell-val">${declinedList.length} khách</div>
+          <div class="kpi-cell-val">${metrics.declinedResponses} lượt</div>
           <div class="kpi-cell-sub">Đã báo vắng</div>
         </div>
         <div class="kpi-cell">
           <div class="kpi-cell-label">Chưa chắc</div>
-          <div class="kpi-cell-val">${maybeList.length} khách</div>
+          <div class="kpi-cell-val">${metrics.maybeResponses} lượt</div>
           <div class="kpi-cell-sub">Cần liên hệ lại</div>
         </div>
         <div class="kpi-cell">
           <div class="kpi-cell-label">Chờ trả lời</div>
-          <div class="kpi-cell-val">${pendingCount !== null ? `${pendingCount} khách` : "—"}</div>
-          <div class="kpi-cell-sub">${totalGuests !== null ? `Trên ${totalGuests} khách mời` : "Chưa có tổng khách"}</div>
+          <div class="kpi-cell-val">${metrics.pendingGuests !== null ? `${metrics.pendingGuests} khách` : "Theo buổi"}</div>
+          <div class="kpi-cell-sub">${esc(metrics.pendingScopeNote)}</div>
         </div>
         <div class="kpi-cell">
           <div class="kpi-cell-label">Lời chúc</div>
@@ -1662,29 +1685,32 @@ function renderResponsesTab(): string {
         </div>
       </div>
 
-      <div class="subtabs" role="tablist">
-        <button class="subtab-btn ${state.responseSubTab === "attending" ? "active" : ""}" data-resp-subtab="attending">Tham dự (${attendingList.length})</button>
-        <button class="subtab-btn ${state.responseSubTab === "declined" ? "active" : ""}" data-resp-subtab="declined">Không tham dự (${declinedList.length})</button>
-        <button class="subtab-btn ${state.responseSubTab === "maybe" ? "active" : ""}" data-resp-subtab="maybe">Chưa chắc (${maybeList.length})</button>
-        <button class="subtab-btn ${state.responseSubTab === "wishes" ? "active" : ""}" data-resp-subtab="wishes">Lời chúc (${wData?.total ?? 0})</button>
-      </div>
-
       ${
-        state.responseSubTab === "wishes"
-          ? allWishes.length === 0
-            ? `<div class="empty-state">Chưa có lời chúc nào từ khách mời.</div>`
-            : `
-              <div class="table-wrap">
+        metrics.perEvent.length > 1
+          ? `
+            <details class="advanced-box" style="margin-top:0;margin-bottom:14px">
+              <summary>Tổng hợp theo từng sự kiện (${metrics.perEvent.length} buổi)</summary>
+              <div class="table-wrap" style="margin-top:8px">
                 <table>
-                  <thead><tr><th>Khách mời</th><th>Nội dung lời chúc</th><th>Thời gian</th></tr></thead>
+                  <thead>
+                    <tr>
+                      <th>Buổi tiệc / Sự kiện</th>
+                      <th>Tham dự</th>
+                      <th>Số người</th>
+                      <th>Không tham dự</th>
+                      <th>Chưa chắc</th>
+                    </tr>
+                  </thead>
                   <tbody>
-                    ${allWishes
+                    ${metrics.perEvent
                       .map(
-                        (w) => `
+                        (ev) => `
                           <tr>
-                            <td><strong>${esc(w.guestDisplayName)}</strong></td>
-                            <td>${esc(w.message)}</td>
-                            <td>${esc(formatVnDatetime(w.createdAt))}</td>
+                            <td><strong>${esc(ev.eventTitle)}</strong></td>
+                            <td>${ev.attendingCount} lượt</td>
+                            <td>${ev.attendingPartySize} người</td>
+                            <td>${ev.declinedCount} lượt</td>
+                            <td>${ev.maybeCount} lượt</td>
                           </tr>
                         `,
                       )
@@ -1692,52 +1718,110 @@ function renderResponsesTab(): string {
                   </tbody>
                 </table>
               </div>
-              <div class="pagination-bar">
-                <span>Trang ${state.wishesPage} / ${wishTotalPages} (${wData?.total ?? 0} lời chúc)</span>
-                <div class="actions-row">
-                  <button type="button" class="btn btn-sm" id="btn-wishes-prev" ${state.wishesPage <= 1 ? "disabled" : ""}>← Trang trước</button>
-                  <button type="button" class="btn btn-sm" id="btn-wishes-next" ${state.wishesPage >= wishTotalPages ? "disabled" : ""}>Trang sau →</button>
-                </div>
-              </div>
-            `
+            </details>
+          `
+          : ""
+      }
+
+      <div class="subtabs" role="tablist">
+        <button class="subtab-btn ${state.responseSubTab === "attending" ? "active" : ""}" data-resp-subtab="attending">Tham dự (${metrics.attendingResponses})</button>
+        <button class="subtab-btn ${state.responseSubTab === "declined" ? "active" : ""}" data-resp-subtab="declined">Không tham dự (${metrics.declinedResponses})</button>
+        <button class="subtab-btn ${state.responseSubTab === "maybe" ? "active" : ""}" data-resp-subtab="maybe">Chưa chắc (${metrics.maybeResponses})</button>
+        <button class="subtab-btn ${state.responseSubTab === "wishes" ? "active" : ""}" data-resp-subtab="wishes">Lời chúc (${wData?.total ?? 0})</button>
+      </div>
+
+      ${
+        state.responseSubTab === "wishes"
+          ? `
+            ${
+              allWishes.length === 0
+                ? `<div class="empty-state">Chưa có lời chúc nào trên trang ${state.wishesPage}.</div>`
+                : `
+                  <div class="table-wrap">
+                    <table>
+                      <thead><tr><th>Khách mời</th><th>Nội dung lời chúc</th><th>Thời gian</th></tr></thead>
+                      <tbody>
+                        ${allWishes
+                          .map(
+                            (w) => `
+                              <tr>
+                                <td><strong>${esc(w.guestDisplayName)}</strong></td>
+                                <td>${esc(w.message)}</td>
+                                <td>${esc(formatVnDatetime(w.createdAt))}</td>
+                              </tr>
+                            `,
+                          )
+                          .join("")}
+                      </tbody>
+                    </table>
+                  </div>
+                `
+            }
+            ${
+              (wData?.total ?? 0) > 0
+                ? `
+                  <div class="pagination-bar">
+                    <span>Trang ${state.wishesPage} / ${wishTotalPages} (${wData?.total ?? 0} lời chúc)</span>
+                    <div class="actions-row">
+                      <button type="button" class="btn btn-sm" id="btn-wishes-prev" ${state.wishesPage <= 1 ? "disabled" : ""}>← Trang trước</button>
+                      <button type="button" class="btn btn-sm" id="btn-wishes-next" ${state.wishesPage >= wishTotalPages ? "disabled" : ""}>Trang sau →</button>
+                    </div>
+                  </div>
+                `
+                : ""
+            }
+          `
           : (() => {
               const rows =
                 state.responseSubTab === "attending"
-                  ? attendingList
+                  ? attendingPageRows
                   : state.responseSubTab === "declined"
-                    ? declinedList
-                    : maybeList;
-              if (rows.length === 0) {
-                return `<div class="empty-state">Chưa có khách nào trong mục này trên trang ${state.rsvpsPage}.</div>`;
-              }
+                    ? declinedPageRows
+                    : maybePageRows;
               return `
-                <div class="table-wrap">
-                  <table>
-                    <thead><tr><th>Khách mời</th><th>Buổi tiệc</th><th>Số người</th><th>Ghi chú</th><th>Cập nhật</th></tr></thead>
-                    <tbody>
-                      ${rows
-                        .map(
-                          (r) => `
-                            <tr>
-                              <td><strong>${esc(r.guestDisplayName)}</strong></td>
-                              <td>${esc(r.eventTitle)}</td>
-                              <td>${r.partySize} người</td>
-                              <td>${esc(r.note ?? "—")}</td>
-                              <td>${esc(formatVnDatetime(r.updatedAt))}</td>
-                            </tr>
-                          `,
-                        )
-                        .join("")}
-                    </tbody>
-                  </table>
-                </div>
-                <div class="pagination-bar">
-                  <span>Trang ${state.rsvpsPage} / ${rsvpTotalPages} (tổng ${rData?.total ?? 0} lượt phản hồi)</span>
-                  <div class="actions-row">
-                    <button type="button" class="btn btn-sm" id="btn-rsvps-prev" ${state.rsvpsPage <= 1 ? "disabled" : ""}>← Trang trước</button>
-                    <button type="button" class="btn btn-sm" id="btn-rsvps-next" ${state.rsvpsPage >= rsvpTotalPages ? "disabled" : ""}>Trang sau →</button>
-                  </div>
-                </div>
+                ${
+                  rows.length === 0
+                    ? `<div class="empty-state">${
+                        rsvpTotalPages > 1
+                          ? `Không có lượt phản hồi thuộc mục này trên trang ${state.rsvpsPage} / ${rsvpTotalPages}. Hãy dùng nút phân trang bên dưới để xem trang khác.`
+                          : "Chưa có lượt phản hồi nào trong mục này."
+                      }</div>`
+                    : `
+                      <div class="table-wrap">
+                        <table>
+                          <thead><tr><th>Khách mời</th><th>Buổi tiệc</th><th>Số người</th><th>Ghi chú</th><th>Cập nhật</th></tr></thead>
+                          <tbody>
+                            ${rows
+                              .map(
+                                (r) => `
+                                  <tr>
+                                    <td><strong>${esc(r.guestDisplayName)}</strong></td>
+                                    <td>${esc(r.eventTitle)}</td>
+                                    <td>${r.partySize} người</td>
+                                    <td>${esc(r.note ?? "—")}</td>
+                                    <td>${esc(formatVnDatetime(r.updatedAt))}</td>
+                                  </tr>
+                                `,
+                              )
+                              .join("")}
+                          </tbody>
+                        </table>
+                      </div>
+                    `
+                }
+                ${
+                  showRsvpPagination
+                    ? `
+                      <div class="pagination-bar">
+                        <span>Trang ${state.rsvpsPage} / ${rsvpTotalPages} (tổng ${rData?.total ?? 0} lượt phản hồi)</span>
+                        <div class="actions-row">
+                          <button type="button" class="btn btn-sm" id="btn-rsvps-prev" ${state.rsvpsPage <= 1 ? "disabled" : ""}>← Trang trước</button>
+                          <button type="button" class="btn btn-sm" id="btn-rsvps-next" ${state.rsvpsPage >= rsvpTotalPages ? "disabled" : ""}>Trang sau →</button>
+                        </div>
+                      </div>
+                    `
+                    : ""
+                }
               `;
             })()
       }
@@ -2325,8 +2409,16 @@ function bindAppEvents(): void {
       if (!isContextStillValid()) return;
       state.publishingWedding = false;
       if (outcome.status === "published") {
-        showToast("ok", `Đã phát hành thiệp (hạn sử dụng tới ${formatVnDatetime(outcome.result.expiresAt)})`);
-        await openWeddingDetail(targetWid, state.detailTab);
+        if (outcome.hasNewerEditsAfterPublish) {
+          showToast(
+            "ok",
+            "Đã phát hành bản trước đó; các chỉnh sửa mới của bạn vẫn được giữ nguyên (chưa tự phát hành).",
+          );
+          await openWeddingDetail(targetWid, state.detailTab, { preserveDirtyDraft: true });
+        } else {
+          showToast("ok", `Đã phát hành thiệp (hạn sử dụng tới ${formatVnDatetime(outcome.result.expiresAt)})`);
+          await openWeddingDetail(targetWid, state.detailTab);
+        }
       } else if (outcome.status === "newer_edits_pending") {
         showToast("err", "Phát hiện chỉnh sửa mới trong lúc đang lưu. Vui lòng kiểm tra rồi bấm Phát hành lại.");
         render();

@@ -302,13 +302,13 @@ async function main() {
       const txt = document.body.innerText;
       return {
         hasPending: txt.includes("Chờ trả lời"),
-        hasGuestUnit: txt.includes("khách"),
+        hasResponseUnit: txt.includes("lượt"),
         hasPeopleUnit: txt.includes("người"),
         hasPagination: Boolean(document.querySelector(".pagination-bar")),
       };
     })()`);
     assert(respChecks.hasPending, "Responses tab missing 'Chờ trả lời'");
-    assert(respChecks.hasGuestUnit && respChecks.hasPeopleUnit, "Responses tab must distinguish khách vs người");
+    assert(respChecks.hasResponseUnit && respChecks.hasPeopleUnit, "Responses tab must distinguish lượt vs người");
     assert(respChecks.hasPagination, "Responses tab missing real pagination bar");
     await cdp.checkLayoutMetrics("Responses 1366x768");
     await cdp.screenshot("07-detail-responses-desktop.png");

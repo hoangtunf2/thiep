@@ -3,9 +3,11 @@ import { ApiError, adminApi, sessionStore, setApiBaseUrl } from "../src/api";
 import {
   aggregateDashboardMetrics,
   buildCsvPreviewBindingKey,
+  computeResponseMetrics,
   executeCsvCommitGuarded,
   executePublishWeddingGuarded,
   readCsvFileGuarded,
+  shouldShowRsvpPagination,
 } from "../src/app-helpers";
 import {
   buildGoogleMapsUrl,
@@ -589,5 +591,168 @@ describe("Wedding Admin V1 — Round 1 Review Regressions (P0 & P1)", () => {
     expect(pub4).toHaveBeenCalledWith("wed_A", gen1);
 
     sessionStore.clear();
+  });
+
+  it("R2 P0/1: deferred publish ACK + user edits draft during publish preserves newer draft & never auto-publishes; error & context switch handled safely", async () => {
+    const gen1 = sessionStore.setSession("sess-r2-p01", "2027-01-01T00:00:00Z");
+    let activeWedding = "wed_A";
+    let draftVersion = 10;
+    let publishCalls = 0;
+
+    // Case 1: Deferred publish ACK + user edits story while server is responding
+    let resolvePublish!: () => void;
+    const publishTask = executePublishWeddingGuarded(
+      { weddingId: "wed_A", startSessionGen: gen1, hasUnsavedChanges: false },
+      {
+        isContextStillValid: () =>
+          sessionStore.getGeneration() === gen1 && activeWedding === "wed_A",
+        getDraftVersion: () => draftVersion,
+        saveDraft: vi.fn(),
+        publishFn: () =>
+          new Promise<{ expiresAt: string }>((r) => {
+            publishCalls += 1;
+            resolvePublish = () => r({ expiresAt: "2027-01-25T00:00:00Z" });
+          }),
+      },
+    );
+
+    // User types a new story edit while publish request is in flight!
+    draftVersion = 11;
+    resolvePublish();
+
+    const ackOutcome = await publishTask;
+    expect(ackOutcome.status).toBe("published");
+    if (ackOutcome.status === "published") {
+      expect(ackOutcome.publishedDraftVersion).toBe(10);
+      expect(ackOutcome.hasNewerEditsAfterPublish).toBe(true);
+    }
+    // MUST NOT auto-publish the newer draft!
+    expect(publishCalls).toBe(1);
+
+    // Case 2: Publish API fails -> rejects cleanly (caller keeps draft & hasUnsavedChanges)
+    await expect(
+      executePublishWeddingGuarded(
+        { weddingId: "wed_A", startSessionGen: gen1, hasUnsavedChanges: false },
+        {
+          isContextStillValid: () =>
+            sessionStore.getGeneration() === gen1 && activeWedding === "wed_A",
+          getDraftVersion: () => draftVersion,
+          saveDraft: vi.fn(),
+          publishFn: async () => {
+            throw new ApiError(500, "SERVER_ERR", "Publish failed");
+          },
+        },
+      ),
+    ).rejects.toMatchObject({ status: 500 });
+
+    // Case 3: Context switch (wedding A -> B or logout) while publish is in flight -> aborted_context
+    let resolvePublish3!: () => void;
+    const task3 = executePublishWeddingGuarded(
+      { weddingId: "wed_A", startSessionGen: gen1, hasUnsavedChanges: false },
+      {
+        isContextStillValid: () =>
+          sessionStore.getGeneration() === gen1 && activeWedding === "wed_A",
+        getDraftVersion: () => draftVersion,
+        saveDraft: vi.fn(),
+        publishFn: () =>
+          new Promise<{ expiresAt: string }>((r) => {
+            resolvePublish3 = () => r({ expiresAt: "2027-01-25T00:00:00Z" });
+          }),
+      },
+    );
+    activeWedding = "wed_B";
+    resolvePublish3();
+    expect((await task3).status).toBe("aborted_context");
+
+    sessionStore.clear();
+  });
+
+  it("R2 P1: 2 events / 2 guests where 1 guest answers both reports 1 pending guest (never 0); 51+ multi-event responses never fabricate distinct count; pagination stays visible on empty filtered page", () => {
+    // Scenario 1: 2 events, 2 guests total, ONLY Guest 1 answered BOTH events
+    const twoEventOneGuestMetrics = computeResponseMetrics({
+      totalGuests: 2,
+      eventCount: 2,
+      eventTitlesById: { ev_a: "Lễ Vu Quy", ev_b: "Tiệc Chính" },
+      rsvpsData: {
+        page: 1,
+        limit: 25,
+        total: 2,
+        summaryByEvent: [
+          { eventId: "ev_a", attendingCount: 1, declinedCount: 0, maybeCount: 0, attendingPartySize: 2 },
+          { eventId: "ev_b", attendingCount: 1, declinedCount: 0, maybeCount: 0, attendingPartySize: 2 },
+        ],
+        rsvps: [
+          {
+            id: "r1",
+            guestId: "g_1",
+            inviteId: "i_1",
+            eventId: "ev_a",
+            eventTitle: "Lễ Vu Quy",
+            guestDisplayName: "Khách 1",
+            guestSalutation: "Thân mời",
+            status: "attending",
+            partySize: 2,
+            note: null,
+            updatedAt: "2026-12-30T00:00:00Z",
+          },
+          {
+            id: "r2",
+            guestId: "g_1",
+            inviteId: "i_1",
+            eventId: "ev_b",
+            eventTitle: "Tiệc Chính",
+            guestDisplayName: "Khách 1",
+            guestSalutation: "Thân mời",
+            status: "attending",
+            partySize: 2,
+            note: null,
+            updatedAt: "2026-12-30T00:00:00Z",
+          },
+        ],
+      },
+    });
+    expect(twoEventOneGuestMetrics.attendingResponses).toBe(2);
+    expect(twoEventOneGuestMetrics.distinctRespondedGuests).toBe(1);
+    expect(twoEventOneGuestMetrics.pendingGuests).toBe(1); // Guest 2 is STILL pending!
+    expect(twoEventOneGuestMetrics.perEvent.length).toBe(2);
+
+    // Scenario 2: 55 responses across 2 events (Page 1 has ONLY 25 "declined" rows -> "attending" tab is empty on Page 1!)
+    const page1OnlyDeclined = {
+      page: 1,
+      limit: 25,
+      total: 55,
+      summaryByEvent: [
+        { eventId: "ev_a", attendingCount: 18, declinedCount: 15, maybeCount: 2, attendingPartySize: 36 },
+        { eventId: "ev_b", attendingCount: 10, declinedCount: 10, maybeCount: 0, attendingPartySize: 20 },
+      ],
+      rsvps: Array.from({ length: 25 }, (_, i) => ({
+        id: `r_${i}`,
+        guestId: `g_${i}`,
+        inviteId: `i_${i}`,
+        eventId: "ev_a",
+        eventTitle: "Lễ Vu Quy",
+        guestDisplayName: `Khách ${i}`,
+        guestSalutation: "Thân mời",
+        status: "declined" as const,
+        partySize: 0,
+        note: null,
+        updatedAt: "2026-12-30T00:00:00Z",
+      })),
+    };
+    const multiPageMetrics = computeResponseMetrics({
+      totalGuests: 40,
+      eventCount: 2,
+      rsvpsData: page1OnlyDeclined,
+    });
+    // Exact all-page totals from summaryByEvent (NOT 0 from page 1!)
+    expect(multiPageMetrics.attendingResponses).toBe(28);
+    expect(multiPageMetrics.attendingPeople).toBe(56);
+    expect(multiPageMetrics.declinedResponses).toBe(25);
+    expect(multiPageMetrics.maybeResponses).toBe(2);
+    // Multi-event + paginated -> honest null (never fabricates wrong distinct total)
+    expect(multiPageMetrics.pendingGuests).toBeNull();
+    expect(multiPageMetrics.pendingScopeNote).toContain("55 lượt");
+    // Pagination MUST stay visible even though Page 1 has 0 "attending" rows!
+    expect(shouldShowRsvpPagination(page1OnlyDeclined)).toBe(true);
   });
 });
