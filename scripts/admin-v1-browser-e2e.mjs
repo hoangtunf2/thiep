@@ -109,7 +109,7 @@ class CdpClient {
 
 async function main() {
   assert(fs.existsSync(CHROME_BIN), "Chrome binary not found");
-  assert(cfg.PREVIEW_ADMIN_A_EMAIL && cfg.PREVIEW_HOANG_EMAIL, "Missing .env.preview.local");
+  assert(cfg.PREVIEW_ADMIN_B_EMAIL && cfg.PREVIEW_HOANG_EMAIL, "Missing synthetic preview credentials in .env.preview.local");
   fs.mkdirSync(OUT_DIR, { recursive: true });
 
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "wedding-admin-r2-cdp-"));
@@ -153,20 +153,19 @@ async function main() {
     await cdp.send("Runtime.enable");
     await cdp.setViewport(1440, 900, false);
 
-    // 1. Login Tenant A
+    // 1. Login Tenant B (synthetic studio_admin with seeded active wedding)
     await cdp.send("Page.navigate", { url: ADMIN_URL });
     await cdp.waitFor(`Boolean(document.getElementById("login-form"))`);
     await cdp.eval(`(() => {
-      document.getElementById("login-email").value = ${JSON.stringify(cfg.PREVIEW_ADMIN_A_EMAIL)};
-      document.getElementById("login-password").value = ${JSON.stringify(cfg.PREVIEW_ADMIN_A_PASSWORD)};
+      document.getElementById("login-email").value = ${JSON.stringify(cfg.PREVIEW_ADMIN_B_EMAIL)};
+      document.getElementById("login-password").value = ${JSON.stringify(cfg.PREVIEW_ADMIN_B_PASSWORD)};
       document.getElementById("login-form").requestSubmit();
     })()`);
-    await cdp.waitFor(`document.querySelectorAll("[data-open-wedding]").length >= 10`, 20000);
-    await sleep(600);
-    await cdp.screenshot("03-dashboard-desktop.png");
+    await cdp.waitFor(`document.querySelectorAll("[data-open-wedding]").length >= 1`, 20000);
+    await sleep(500);
 
     // 2. P0-1 REAL UI TEST: Create a new wedding through the modal form!
-    const uiSlug = `ui-create-${crypto.randomUUID().slice(0, 6)}`;
+    const uiSlug = `ui-r3-${crypto.randomUUID().slice(0, 6)}`;
     await cdp.eval(`document.getElementById("btn-open-create").click()`);
     await cdp.waitFor(`Boolean(document.getElementById("create-wedding-form"))`);
     await cdp.eval(`(() => {
@@ -188,16 +187,27 @@ async function main() {
 
     // 3. P0-2 REAL UI TEST: Switch A -> B resets CSV & editing CSV forces re-preview
     await cdp.eval(`document.getElementById("btn-back-dashboard").click()`);
-    await cdp.waitFor(`document.querySelectorAll("[data-open-wedding]").length >= 11`, 15000);
+    await cdp.waitFor(`document.querySelectorAll("[data-open-wedding]").length >= 2`, 15000);
     const twoIds = await cdp.eval(`Array.from(document.querySelectorAll("[data-open-wedding]")).slice(0, 2).map(b => b.dataset.openWedding)`);
     assert(twoIds.length === 2 && twoIds[0] !== twoIds[1], "Need 2 distinct weddings");
 
-    // Open Wedding A -> Info tab check Google Maps link
-    await cdp.eval(`document.querySelector('[data-open-wedding="' + ${JSON.stringify(twoIds[1])} + '"]').click()`);
+    const activeId = await cdp.eval(`(() => {
+      const rows = Array.from(document.querySelectorAll("tbody tr"));
+      const activeRow = rows.find(r => r.innerText.includes("Đang hoạt động"));
+      return activeRow ? activeRow.querySelector("[data-open-wedding]")?.dataset.openWedding : null;
+    })()`);
+    const targetAId = activeId || twoIds[1];
+
+    // Open active Wedding A (has published event) -> check Google Maps DIRECTIONS link on Desktop & Mobile
+    await cdp.eval(`document.querySelector('[data-open-wedding="' + ${JSON.stringify(targetAId)} + '"]').click()`);
     await cdp.waitFor(`Boolean(document.getElementById("edit-wedding-form"))`, 15000);
-    const hasMapsBtn = await cdp.eval(`Array.from(document.querySelectorAll("a")).some(a => a.href.startsWith("https://www.google.com/maps/search/") && a.target === "_blank")`);
-    assert(hasMapsBtn, "Missing safe Google Maps direction link on event row");
-    console.log("[PASS] P1 Google Maps direction link rendered cleanly (external URL, no embed/API key)");
+    const hasMapsDirBtn = await cdp.eval(`Array.from(document.querySelectorAll("a")).some(a => a.href.startsWith("https://www.google.com/maps/dir/?api=1&destination=") && a.target === "_blank")`);
+    assert(hasMapsDirBtn, "Missing standard Google Maps directions URL (dir/?api=1&destination=...) on event row");
+    await cdp.setViewport(390, 844, true);
+    const detailMobileOverflow = await cdp.eval(`document.documentElement.scrollWidth > window.innerWidth + 2`);
+    assert(!detailMobileOverflow, "Mobile detail view has horizontal overflow");
+    await cdp.setViewport(1440, 900, false);
+    console.log("[PASS] P1 Google Maps DIRECTIONS URL verified on Desktop & Mobile (no embed/API key, no mobile overflow)");
     await cdp.screenshot("04-detail-info-desktop.png");
 
     // Go to Import CSV tab on A -> fill sample -> verify commit disabled -> preview -> commit enabled -> edit -> commit disabled
@@ -224,7 +234,7 @@ async function main() {
 
     // Switch back to Dashboard and open Wedding B -> CSV textarea MUST be empty!
     await cdp.eval(`document.getElementById("btn-back-dashboard").click()`);
-    await cdp.waitFor(`document.querySelectorAll("[data-open-wedding]").length >= 11`, 15000);
+    await cdp.waitFor(`document.querySelectorAll("[data-open-wedding]").length >= 2`, 15000);
     await cdp.eval(`document.querySelector('[data-open-wedding="' + ${JSON.stringify(twoIds[0])} + '"]').click()`);
     await cdp.waitFor(`Boolean(document.getElementById("edit-wedding-form"))`, 15000);
     await cdp.eval(`document.querySelector('[data-tab="import"]').click()`);

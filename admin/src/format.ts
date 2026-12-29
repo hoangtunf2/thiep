@@ -74,28 +74,48 @@ export function isExampleTemplateUrl(url: string): boolean {
   return url.includes("example.workers.dev") || url.includes("example.com");
 }
 
+const ALLOWED_GOOGLE_MAPS_HOSTS = new Set([
+  "maps.google.com",
+  "www.google.com",
+  "google.com",
+  "maps.app.goo.gl",
+  "goo.gl",
+]);
+
 /**
- * Builds a safe external Google Maps directions URL from an optional custom http(s) mapsUrl
- * or falls back to a standard Google Maps search URL by venue + address (zero map embeds / zero API key).
+ * Validates that a custom URL is an official Google Maps http(s) URL (never arbitrary third-party host).
+ */
+export function isValidGoogleMapsUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+    const host = parsed.hostname.toLowerCase();
+    if (!ALLOWED_GOOGLE_MAPS_HOSTS.has(host)) return false;
+    if (host === "www.google.com" || host === "google.com" || host === "goo.gl") {
+      return parsed.pathname.startsWith("/maps");
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Builds a safe external Google Maps DIRECTIONS URL (zero map embeds / zero API key).
+ * Uses custom mapsUrl ONLY if it passes strict official Google Maps hostname verification;
+ * otherwise builds the standard Google Maps directions URL with `destination`.
  */
 export function buildGoogleMapsUrl(
   mapsUrl: string | null | undefined,
   venue: string,
   address?: string | null,
 ): string | null {
-  if (mapsUrl) {
-    try {
-      const parsed = new URL(mapsUrl);
-      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-        return parsed.toString();
-      }
-    } catch {
-      // fall through to venue/address query
-    }
+  if (mapsUrl && isValidGoogleMapsUrl(mapsUrl)) {
+    return new URL(mapsUrl).toString();
   }
-  const query = [venue, address].filter((s) => Boolean(s && s.trim())).join(", ").trim();
-  if (!query) return null;
-  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+  const destination = [venue, address].filter((s) => Boolean(s && s.trim())).join(", ").trim();
+  if (!destination) return null;
+  return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(destination)}`;
 }
 
 export function formatApiErrorVi(err: unknown): string {

@@ -3,6 +3,8 @@ import { ApiError, adminApi, getApiBaseUrl, sessionStore, sha256ShortHex } from 
 import {
   aggregateDashboardMetrics,
   buildCsvPreviewBindingKey,
+  executeCsvCommitGuarded,
+  readCsvFileGuarded,
   type DashboardMetricsResult,
 } from "./app-helpers";
 import {
@@ -2076,14 +2078,31 @@ function bindAppEvents(): void {
   });
 
   document.getElementById("btn-fill-sample-csv")?.addEventListener("click", async () => {
+    if (!wid) return;
+    const reqSessionGen = sessionStore.getGeneration();
+    const targetWid = wid;
+    const targetTab = state.detailTab;
     const slug = state.detail?.events[0]?.slug ?? "tiec-chinh";
-    state.csvText = [
+    const sampleCsv = [
       "display_name,salutation,party_size_limit,event_slugs",
       `Nguyễn Văn Mẫu A,Thân mời,2,${slug}`,
       `Trần Thị Mẫu B,Kính mời,3,${slug}`,
       `Lê Hoàng Mẫu C,Thân mời,1,${slug}`,
     ].join("\n");
-    state.csvIdempotencyKey = `admin-${await sha256ShortHex(`${wid ?? ""}::${state.csvText}`)}`;
+    const isStillValid = () =>
+      reqSessionGen === sessionStore.getGeneration() &&
+      state.selectedWeddingId === targetWid &&
+      state.detailTab === targetTab;
+
+    const prepared = await readCsvFileGuarded(
+      async () => sampleCsv,
+      sha256ShortHex,
+      targetWid,
+      isStillValid,
+    );
+    if (!prepared) return;
+    state.csvText = prepared.csvText;
+    state.csvIdempotencyKey = prepared.idempotencyKey;
     state.csvPreview = null;
     state.csvPreviewBoundKey = null;
     state.csvCommit = null;
@@ -2091,11 +2110,27 @@ function bindAppEvents(): void {
   });
 
   document.getElementById("csv-file-input")?.addEventListener("change", async (e) => {
+    if (!wid) return;
     const input = e.target as HTMLInputElement;
     const file = input.files?.[0];
     if (!file) return;
-    state.csvText = await file.text();
-    state.csvIdempotencyKey = `admin-${await sha256ShortHex(`${wid ?? ""}::${state.csvText}`)}`;
+    const reqSessionGen = sessionStore.getGeneration();
+    const targetWid = wid;
+    const targetTab = state.detailTab;
+    const isStillValid = () =>
+      reqSessionGen === sessionStore.getGeneration() &&
+      state.selectedWeddingId === targetWid &&
+      state.detailTab === targetTab;
+
+    const prepared = await readCsvFileGuarded(
+      () => file.text(),
+      sha256ShortHex,
+      targetWid,
+      isStillValid,
+    );
+    if (!prepared) return;
+    state.csvText = prepared.csvText;
+    state.csvIdempotencyKey = prepared.idempotencyKey;
     state.csvPreview = null;
     state.csvPreviewBoundKey = null;
     state.csvCommit = null;
@@ -2114,27 +2149,33 @@ function bindAppEvents(): void {
     }
     const reqSessionGen = sessionStore.getGeneration();
     const targetWid = wid;
+    const targetTab = state.detailTab;
     const csvSnapshot = state.csvText;
     const strategySnapshot = state.csvDuplicateStrategy;
+    const existingIdem = state.csvIdempotencyKey;
+    const isStillValid = () =>
+      reqSessionGen === sessionStore.getGeneration() &&
+      state.selectedWeddingId === targetWid &&
+      state.detailTab === targetTab &&
+      state.csvText === csvSnapshot &&
+      state.csvDuplicateStrategy === strategySnapshot;
+
     state.csvLoading = true;
     render();
     try {
-      if (!state.csvIdempotencyKey.trim()) {
-        state.csvIdempotencyKey = `admin-${await sha256ShortHex(`${targetWid}::${csvSnapshot.trim()}`)}`;
-      }
-      const previewRes = await adminApi.previewCsv(targetWid, csvSnapshot);
-      if (
-        reqSessionGen !== sessionStore.getGeneration() ||
-        state.selectedWeddingId !== targetWid ||
-        state.csvText !== csvSnapshot ||
-        state.csvDuplicateStrategy !== strategySnapshot
-      ) {
-        return;
-      }
+      const computedIdem =
+        existingIdem.trim() || `admin-${await sha256ShortHex(`${targetWid}::${csvSnapshot.trim()}`)}`;
+      if (!isStillValid()) return;
+      const previewRes = await adminApi.previewCsv(targetWid, csvSnapshot, {
+        expectedSessionGen: reqSessionGen,
+      });
+      if (!isStillValid()) return;
+      state.csvIdempotencyKey = computedIdem;
       state.csvPreview = previewRes;
       state.csvPreviewBoundKey = buildCsvPreviewBindingKey(targetWid, csvSnapshot, strategySnapshot);
     } catch (err) {
-      if (reqSessionGen !== sessionStore.getGeneration()) return;
+      if (err instanceof ApiError && err.isAborted) return;
+      if (reqSessionGen !== sessionStore.getGeneration() || state.selectedWeddingId !== targetWid) return;
       showToast("err", formatApiErrorVi(err));
     } finally {
       if (reqSessionGen === sessionStore.getGeneration() && state.selectedWeddingId === targetWid) {
@@ -2147,8 +2188,10 @@ function bindAppEvents(): void {
   document.getElementById("btn-csv-commit")?.addEventListener("click", async () => {
     if (!wid || !state.csvText.trim() || state.csvLoading) return;
     const targetWid = wid;
+    const targetTab = state.detailTab;
     const csvSnapshot = state.csvText;
     const strategySnapshot = state.csvDuplicateStrategy;
+    const existingIdem = state.csvIdempotencyKey;
     const expectedKey = buildCsvPreviewBindingKey(targetWid, csvSnapshot, strategySnapshot);
     if (!state.csvPreview || state.csvPreviewBoundKey !== expectedKey || state.csvPreview.errorCount > 0) {
       showToast("err", "Dữ liệu CSV hoặc chiến lược vừa thay đổi — vui lòng Xem trước lại trước khi Cam kết.");
@@ -2156,29 +2199,49 @@ function bindAppEvents(): void {
     }
 
     const reqSessionGen = sessionStore.getGeneration();
+    const isStillValid = () =>
+      reqSessionGen === sessionStore.getGeneration() &&
+      state.selectedWeddingId === targetWid &&
+      state.detailTab === targetTab &&
+      state.csvText === csvSnapshot &&
+      state.csvDuplicateStrategy === strategySnapshot;
+
     state.csvLoading = true;
     render();
     try {
-      const idemKey =
-        state.csvIdempotencyKey.trim() ||
-        `admin-${await sha256ShortHex(`${targetWid}::${csvSnapshot.trim()}`)}`;
-      state.csvIdempotencyKey = idemKey;
-      const commitRes = await adminApi.commitCsv(targetWid, {
-        csv: csvSnapshot,
-        idempotencyKey: idemKey,
-        duplicateStrategy: strategySnapshot,
-      });
-      if (reqSessionGen !== sessionStore.getGeneration() || state.selectedWeddingId !== targetWid) return;
-      state.csvCommit = commitRes;
+      const outcome = await executeCsvCommitGuarded(
+        {
+          weddingId: targetWid,
+          csvSnapshot,
+          existingIdempotencyKey: existingIdem,
+          strategy: strategySnapshot,
+        },
+        sha256ShortHex,
+        (idemKey) =>
+          adminApi.commitCsv(
+            targetWid,
+            {
+              csv: csvSnapshot,
+              idempotencyKey: idemKey,
+              duplicateStrategy: strategySnapshot,
+            },
+            { expectedSessionGen: reqSessionGen },
+          ),
+        isStillValid,
+      );
+      if (!outcome) return;
+      state.csvIdempotencyKey = outcome.idempotencyKey;
+      state.csvCommit = outcome.result;
       showToast(
         "ok",
-        commitRes.idempotentReplay
+        outcome.result.idempotentReplay
           ? "Gửi lặp an toàn — không tạo trùng khách!"
-          : `Đã import ${commitRes.invites.length} khách & tạo link riêng!`,
+          : `Đã import ${outcome.result.invites.length} khách & tạo link riêng!`,
       );
       await loadTabData(targetWid, "import");
     } catch (err) {
-      if (reqSessionGen !== sessionStore.getGeneration()) return;
+      if (err instanceof ApiError && err.isAborted) return;
+      if (reqSessionGen !== sessionStore.getGeneration() || state.selectedWeddingId !== targetWid) return;
       showToast("err", formatApiErrorVi(err));
     } finally {
       if (reqSessionGen === sessionStore.getGeneration() && state.selectedWeddingId === targetWid) {
@@ -2193,30 +2256,44 @@ function bindAppEvents(): void {
     state.shareTemplate = shareTpl.value;
   });
 
-  // P1 FIX: Paginate ALL guest pages (>50 guests supported cleanly!) then chunk /deliveries/preview by 50
+  // P0-2 & P1 FIX: Paginate ALL guest pages (>50 guests) & chunk /deliveries/preview by 50,
+  // stopping immediately before the next page/chunk if session, wedding, or tab changes!
   document.getElementById("btn-generate-bulk-share")?.addEventListener("click", async () => {
     if (!wid || state.deliveryLoading) return;
     const reqSessionGen = sessionStore.getGeneration();
     const targetWid = wid;
+    const targetTab = state.detailTab;
     const templateSnapshot = state.shareTemplate;
+    const shouldAbort = () =>
+      reqSessionGen !== sessionStore.getGeneration() ||
+      state.selectedWeddingId !== targetWid ||
+      state.detailTab !== targetTab;
+
     state.deliveryLoading = true;
     render();
     try {
-      const { inviteIds } = await adminApi.listAllActiveInviteIds(targetWid);
-      if (reqSessionGen !== sessionStore.getGeneration() || state.selectedWeddingId !== targetWid) return;
+      const { inviteIds } = await adminApi.listAllActiveInviteIds(targetWid, {
+        expectedSessionGen: reqSessionGen,
+        shouldAbort,
+      });
+      if (shouldAbort()) return;
       if (inviteIds.length === 0) {
         showToast("err", "Không có khách nào đang có link mời hợp lệ.");
         return;
       }
-      const res = await adminApi.previewDeliveries(targetWid, inviteIds, templateSnapshot);
-      if (reqSessionGen !== sessionStore.getGeneration() || state.selectedWeddingId !== targetWid) return;
+      const res = await adminApi.previewDeliveries(targetWid, inviteIds, templateSnapshot, {
+        expectedSessionGen: reqSessionGen,
+        shouldAbort,
+      });
+      if (shouldAbort()) return;
       state.deliveryPreviews = res.previews;
       showToast("ok", `Đã tạo đủ ${res.previews.length} lời mời trên toàn bộ các trang khách.`);
     } catch (err) {
-      if (reqSessionGen !== sessionStore.getGeneration()) return;
+      if (err instanceof ApiError && err.isAborted) return;
+      if (shouldAbort()) return;
       showToast("err", formatApiErrorVi(err));
     } finally {
-      if (reqSessionGen === sessionStore.getGeneration() && state.selectedWeddingId === targetWid) {
+      if (!shouldAbort()) {
         state.deliveryLoading = false;
         render();
       }

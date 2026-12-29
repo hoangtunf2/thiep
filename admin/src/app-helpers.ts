@@ -86,3 +86,49 @@ export function buildCsvPreviewBindingKey(
 ): string {
   return `${weddingId}::${strategy}::${csvText.trim()}`;
 }
+
+/**
+ * Context-guarded async CSV file reader + idempotency key hash.
+ * Reads into local variables and verifies `isContextStillValid()` AFTER every await
+ * so switching wedding (A -> B), switching tab, or logout/relogin NEVER leaks CSV across contexts.
+ */
+export async function readCsvFileGuarded(
+  readText: () => Promise<string>,
+  hashFn: (input: string) => Promise<string>,
+  weddingId: string,
+  isContextStillValid: () => boolean,
+): Promise<{ csvText: string; idempotencyKey: string } | null> {
+  if (!isContextStillValid()) return null;
+  const csvText = await readText();
+  if (!isContextStillValid()) return null;
+  const hash = await hashFn(`${weddingId}::${csvText}`);
+  if (!isContextStillValid()) return null;
+  return { csvText, idempotencyKey: `admin-${hash}` };
+}
+
+/**
+ * Context-guarded async CSV commit preparation + execution.
+ * Computes fallback idempotency key into a local variable and verifies `isContextStillValid()`
+ * BEFORE calling `commitFn` AND AFTER `commitFn` resolves so logout/relogin during hashing
+ * can NEVER execute commitCsv under a newer session's token.
+ */
+export async function executeCsvCommitGuarded<T>(
+  params: {
+    weddingId: string;
+    csvSnapshot: string;
+    existingIdempotencyKey: string;
+    strategy: "create_separate" | "overwrite_existing";
+  },
+  hashFn: (input: string) => Promise<string>,
+  commitFn: (idempotencyKey: string) => Promise<T>,
+  isContextStillValid: () => boolean,
+): Promise<{ idempotencyKey: string; result: T } | null> {
+  if (!isContextStillValid()) return null;
+  const idemKey =
+    params.existingIdempotencyKey.trim() ||
+    `admin-${await hashFn(`${params.weddingId}::${params.csvSnapshot.trim()}`)}`;
+  if (!isContextStillValid()) return null;
+  const result = await commitFn(idemKey);
+  if (!isContextStillValid()) return null;
+  return { idempotencyKey: idemKey, result };
+}

@@ -114,14 +114,43 @@ async function apiRequest<T>(
   method: string,
   path: string,
   body?: unknown,
-  opts?: { skipAuth?: boolean; signal?: AbortSignal; explicitToken?: string },
+  opts?: {
+    skipAuth?: boolean;
+    signal?: AbortSignal;
+    explicitToken?: string;
+    expectedSessionGen?: number;
+  },
 ): Promise<T> {
-  const reqGeneration = sessionStore.getGeneration();
+  const currentGen = sessionStore.getGeneration();
+  if (
+    opts?.expectedSessionGen !== undefined &&
+    opts.expectedSessionGen !== currentGen
+  ) {
+    throw new ApiError(
+      0,
+      "ABORTED",
+      "Phiên làm việc đã thay đổi trước khi gửi yêu cầu.",
+      undefined,
+      false,
+      true,
+    );
+  }
+  const reqGeneration = currentGen;
   const headers: Record<string, string> = {};
   if (body !== undefined) {
     headers["Content-Type"] = "application/json";
   }
   const token = opts?.explicitToken ?? (opts?.skipAuth ? null : sessionStore.getToken());
+  if (!opts?.skipAuth && !opts?.explicitToken && !token) {
+    throw new ApiError(
+      0,
+      "ABORTED",
+      "Phiên đã kết thúc trước khi gửi yêu cầu.",
+      undefined,
+      false,
+      true,
+    );
+  }
   if (token) {
     headers["Authorization"] = `Bearer ${token}`;
   }
@@ -345,11 +374,16 @@ export const adminApi = {
     );
   },
 
-  async previewCsv(weddingId: string, csv: string): Promise<CsvPreviewResponse> {
+  async previewCsv(
+    weddingId: string,
+    csv: string,
+    opts?: { expectedSessionGen?: number; signal?: AbortSignal },
+  ): Promise<CsvPreviewResponse> {
     return apiRequest(
       "POST",
       `/api/v1/admin/weddings/${encodeURIComponent(weddingId)}/import/preview`,
       { csv },
+      opts,
     );
   },
 
@@ -360,11 +394,13 @@ export const adminApi = {
       idempotencyKey: string;
       duplicateStrategy: "create_separate" | "overwrite_existing";
     },
+    opts?: { expectedSessionGen?: number; signal?: AbortSignal },
   ): Promise<CsvCommitResponse> {
     return apiRequest(
       "POST",
       `/api/v1/admin/weddings/${encodeURIComponent(weddingId)}/import/commit`,
       payload,
+      opts,
     );
   },
 
@@ -388,28 +424,43 @@ export const adminApi = {
     page = 1,
     limit = 50,
     signal?: AbortSignal,
+    expectedSessionGen?: number,
   ): Promise<GuestsResponse> {
     return apiRequest(
       "GET",
       `/api/v1/admin/weddings/${encodeURIComponent(weddingId)}/guests?page=${page}&limit=${limit}`,
       undefined,
-      { signal },
+      { signal, expectedSessionGen },
     );
   },
 
   /**
    * Paginate across ALL guest pages (limit=100 per page) to collect all active inviteIds
-   * without silently truncating at 50 guests.
+   * without silently truncating at 50 guests. Stops immediately before the next page if
+   * sessionGeneration changes, AbortSignal fires, or shouldAbort() returns true.
    */
   async listAllActiveInviteIds(
     weddingId: string,
-    signal?: AbortSignal,
+    opts?: { signal?: AbortSignal; expectedSessionGen?: number; shouldAbort?: () => boolean },
   ): Promise<{ inviteIds: string[]; totalGuests: number }> {
+    const boundGen = opts?.expectedSessionGen ?? sessionStore.getGeneration();
+    const checkCancelled = () => {
+      if (
+        boundGen !== sessionStore.getGeneration() ||
+        opts?.signal?.aborted ||
+        opts?.shouldAbort?.()
+      ) {
+        throw new ApiError(0, "ABORTED", "Đã hủy tải danh sách khách do đổi ngữ cảnh.", undefined, false, true);
+      }
+    };
+
     const inviteIds: string[] = [];
     let page = 1;
     let totalGuests = 0;
     while (true) {
-      const res = await this.listGuests(weddingId, page, 100, signal);
+      checkCancelled();
+      const res = await this.listGuests(weddingId, page, 100, opts?.signal, boundGen);
+      checkCancelled();
       totalGuests = res.total;
       for (const g of res.guests) {
         if (g.activeInviteId) inviteIds.push(g.activeInviteId);
@@ -452,15 +503,29 @@ export const adminApi = {
   /**
    * Batches >50 inviteIds into sequential chunks of 50 (matching Core API's 50-item max per call)
    * so bulk share previews cover 51+ guests cleanly without silent truncation.
+   * Stops immediately before the next chunk if sessionGeneration changes or context switches.
    */
   async previewDeliveries(
     weddingId: string,
     inviteIds: string[],
     messageTemplate?: string,
+    opts?: { signal?: AbortSignal; expectedSessionGen?: number; shouldAbort?: () => boolean },
   ): Promise<DeliveryPreviewResponse> {
+    const boundGen = opts?.expectedSessionGen ?? sessionStore.getGeneration();
+    const checkCancelled = () => {
+      if (
+        boundGen !== sessionStore.getGeneration() ||
+        opts?.signal?.aborted ||
+        opts?.shouldAbort?.()
+      ) {
+        throw new ApiError(0, "ABORTED", "Đã hủy tạo lời mời hàng loạt do đổi ngữ cảnh.", undefined, false, true);
+      }
+    };
+
     const allPreviews: DeliveryPreviewResponse["previews"] = [];
     let realDeliveryEnabled = false;
     for (let i = 0; i < inviteIds.length; i += 50) {
+      checkCancelled();
       const chunk = inviteIds.slice(i, i + 50);
       const res = await apiRequest<DeliveryPreviewResponse>(
         "POST",
@@ -471,7 +536,9 @@ export const adminApi = {
             ? { messageTemplate: messageTemplate.trim() }
             : {}),
         },
+        { signal: opts?.signal, expectedSessionGen: boundGen },
       );
+      checkCancelled();
       realDeliveryEnabled = res.realDeliveryEnabled;
       allPreviews.push(...res.previews);
     }

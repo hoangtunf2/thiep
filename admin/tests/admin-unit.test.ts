@@ -1,11 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 import { ApiError, adminApi, sessionStore, setApiBaseUrl } from "../src/api";
-import { aggregateDashboardMetrics, buildCsvPreviewBindingKey } from "../src/app-helpers";
+import {
+  aggregateDashboardMetrics,
+  buildCsvPreviewBindingKey,
+  executeCsvCommitGuarded,
+  readCsvFileGuarded,
+} from "../src/app-helpers";
 import {
   buildGoogleMapsUrl,
   esc,
   formatApiErrorVi,
   isExampleTemplateUrl,
+  isValidGoogleMapsUrl,
   isWeddingLockedForEdit,
   slugify,
 } from "../src/format";
@@ -213,12 +219,23 @@ describe("Wedding Admin V1 — Round 1 Review Regressions (P0 & P1)", () => {
     sessionStore.clear();
   });
 
-  it("P1: builds safe Google Maps URLs (no embed/key, rejects javascript: URLs) and formats errors/XSS safely", () => {
+  it("P1: builds safe Google Maps DIRECTIONS URLs (validates Google Maps hostnames, rejects arbitrary https/javascript, no embed/key)", () => {
+    expect(isValidGoogleMapsUrl("https://maps.google.com/?q=10,106")).toBe(true);
+    expect(isValidGoogleMapsUrl("https://www.google.com/maps/dir/?api=1&destination=Hanoi")).toBe(true);
+    expect(isValidGoogleMapsUrl("https://maps.app.goo.gl/abc123")).toBe(true);
+    expect(isValidGoogleMapsUrl("https://evil.example/phish")).toBe(false);
+    expect(isValidGoogleMapsUrl("https://www.google.com/search?q=not-maps")).toBe(false);
+
     expect(buildGoogleMapsUrl("https://maps.google.com/?q=10,106", "Nhà Hàng A", "Q1")).toBe(
       "https://maps.google.com/?q=10,106",
     );
+    // Arbitrary non-Maps https URL MUST be rejected and fall back to standard directions URL
+    const evilFallback = buildGoogleMapsUrl("https://evil.example/redirect", "Nhà Hàng Mẫu", "Số 1 Đường Mẫu");
+    expect(evilFallback).toBe(
+      `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent("Nhà Hàng Mẫu, Số 1 Đường Mẫu")}`,
+    );
     expect(buildGoogleMapsUrl("javascript:alert(1)", "Nhà Hàng Mẫu", "Số 1 Đường Mẫu")).toContain(
-      "https://www.google.com/maps/search/?api=1&query=",
+      "https://www.google.com/maps/dir/?api=1&destination=",
     );
     expect(esc(`<script>alert("x")</script>`)).toBe("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;");
     expect(slugify("Lễ Thành Hôn Minh Anh & Hoàng Nam")).toBe("le-thanh-hon-minh-anh-hoang-nam");
@@ -228,5 +245,131 @@ describe("Wedding Admin V1 — Round 1 Review Regressions (P0 & P1)", () => {
     expect(formatApiErrorVi(new ApiError(403, "FORBIDDEN", "err"))).toContain("403");
     expect(formatApiErrorVi(new ApiError(409, "EXPIRY_VERSION_CONFLICT", "err"))).toContain("409");
     expect(formatApiErrorVi(new ApiError(410, "WEDDING_PURGED", "err"))).toContain("[PURGED]");
+  });
+
+  it("R2 P0-1: deferred file.text() followed by wedding switch (A -> B) or logout/relogin discards CSV without mutating B", async () => {
+    let activeWedding = "wed_A";
+    const startGen = sessionStore.setSession("sess-a", "2027-01-01T00:00:00Z");
+
+    let resolveFile!: (txt: string) => void;
+    const deferredFileText = () =>
+      new Promise<string>((r) => {
+        resolveFile = r;
+      });
+
+    const hashSpy = vi.fn(async () => "deadbeef1234");
+    const task = readCsvFileGuarded(
+      deferredFileText,
+      hashSpy,
+      "wed_A",
+      () => activeWedding === "wed_A" && sessionStore.getGeneration() === startGen,
+    );
+
+    // User switches from Wedding A to Wedding B while file.text() is still pending
+    activeWedding = "wed_B";
+    resolveFile("display_name\nKhách Riêng A");
+
+    const res = await task;
+    expect(res).toBeNull();
+    expect(hashSpy).not.toHaveBeenCalled();
+
+    // Also test logout/relogin (even same role!) during file.text()
+    activeWedding = "wed_A";
+    const gen1 = sessionStore.setSession("sess-1", "2027-01-01T00:00:00Z");
+    const task2 = readCsvFileGuarded(
+      deferredFileText,
+      hashSpy,
+      "wed_A",
+      () => activeWedding === "wed_A" && sessionStore.getGeneration() === gen1,
+    );
+    sessionStore.clear();
+    sessionStore.setSession("sess-2-same-role", "2027-01-02T00:00:00Z");
+    resolveFile("display_name\nKhách Phiên Cũ");
+    expect(await task2).toBeNull();
+    sessionStore.clear();
+  });
+
+  it("R2 P0-2: deferred hash + logout/relogin before commitCsv NEVER sends API request under Session #2 token", async () => {
+    setApiBaseUrl("https://wedding-core-preview.wedding-core.workers.dev");
+    const gen1 = sessionStore.setSession("session-1-tok", "2027-01-01T00:00:00Z");
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+
+    let resolveHash!: (h: string) => void;
+    const deferredHash = () =>
+      new Promise<string>((r) => {
+        resolveHash = r;
+      });
+
+    const commitSpy = vi.fn(async (idemKey: string) =>
+      adminApi.commitCsv(
+        "wed_A",
+        { csv: "display_name\nKhách 1", idempotencyKey: idemKey, duplicateStrategy: "create_separate" },
+        { expectedSessionGen: gen1 },
+      ),
+    );
+
+    const task = executeCsvCommitGuarded(
+      {
+        weddingId: "wed_A",
+        csvSnapshot: "display_name\nKhách 1",
+        existingIdempotencyKey: "",
+        strategy: "create_separate",
+      },
+      deferredHash,
+      commitSpy,
+      () => sessionStore.getGeneration() === gen1,
+    );
+
+    // User logs out and logs in as Session #2 (same role) while sha256ShortHex is pending
+    sessionStore.clear();
+    sessionStore.setSession("session-2-tok", "2027-01-02T00:00:00Z");
+    resolveHash("aabbccddeeff");
+
+    expect(await task).toBeNull();
+    expect(commitSpy).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Direct call with stale expectedSessionGen also rejects ABORTED with 0 fetch calls
+    await expect(
+      adminApi.commitCsv(
+        "wed_A",
+        { csv: "display_name\nKhách 1", idempotencyKey: "k1", duplicateStrategy: "create_separate" },
+        { expectedSessionGen: gen1 },
+      ),
+    ).rejects.toMatchObject({ isAborted: true });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    fetchMock.mockRestore();
+    sessionStore.clear();
+  });
+
+  it("R2 P0-2: multi-chunk previewDeliveries stops immediately before chunk 2 if session or wedding changes", async () => {
+    setApiBaseUrl("https://wedding-core-preview.wedding-core.workers.dev");
+    const gen1 = sessionStore.setSession("session-1-share", "2027-01-01T00:00:00Z");
+    const inviteIds120 = Array.from({ length: 120 }, (_, i) => `inv_${i + 1}`);
+    let chunkCalls = 0;
+
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      chunkCalls += 1;
+      const auth = (init?.headers as Record<string, string>)?.Authorization;
+      expect(auth).toBe("Bearer session-1-share");
+      // Simulate user logging out and logging into Session #2 right after chunk 1 completes!
+      sessionStore.clear();
+      sessionStore.setSession("session-2-share", "2027-01-02T00:00:00Z");
+      return new Response(
+        JSON.stringify({ weddingId: "wed_A", realDeliveryEnabled: false, previews: [] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+
+    await expect(
+      adminApi.previewDeliveries("wed_A", inviteIds120, undefined, { expectedSessionGen: gen1 }),
+    ).rejects.toMatchObject({ isAborted: true });
+
+    // Chunk 2 and Chunk 3 MUST NEVER have been called!
+    expect(chunkCalls).toBe(1);
+
+    fetchMock.mockRestore();
+    sessionStore.clear();
   });
 });
