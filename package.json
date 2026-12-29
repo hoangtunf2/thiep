@@ -11,7 +11,9 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "db:migrate:local": "wrangler d1 migrations apply DB --local",
-    "deploy:dry-run": "wrangler deploy --dry-run"
+    "db:migrate:preview": "wrangler d1 migrations apply DB --remote --env preview",
+    "deploy:dry-run": "wrangler deploy --dry-run",
+    "deploy:preview:dry-run": "wrangler deploy --env preview --dry-run"
   },
   "dependencies": {
     "hono": "^5.0.6",
