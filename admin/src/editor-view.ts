@@ -1,6 +1,7 @@
 import {
   ALLOWED_EDITOR_FONTS,
   ALLOWED_EDITOR_SWATCHES,
+  computeCoverScaleForRotation,
   getEditableSchemaForTemplate,
   resolveEffectiveImageSlots,
   type EditableSlotDefinition,
@@ -36,6 +37,7 @@ export interface EditorRenderContext {
   uploadingFile: boolean;
   uploadPreviewUrl: string | null;
   mediaBlobUrlMap: ReadonlyMap<string, string>;
+  hasMediaPreviewError: boolean;
 }
 
 const FONT_CSS_MAP: Record<EditorFontChoice, string> = {
@@ -77,6 +79,7 @@ function renderPhotoPreviewBox(
   selected: boolean,
   effectiveSlot: EffectiveImageSlotResult,
   mediaBlobUrlMap: ReadonlyMap<string, string>,
+  hasMediaPreviewError: boolean,
 ): string {
   const canonicalUrl =
     effectiveSlot.url &&
@@ -92,7 +95,9 @@ function renderPhotoPreviewBox(
     effectiveSlot.status === "cleared"
       ? "Đã ẩn ảnh khỏi khung này"
       : isManagedCoreMedia && !displayUrl
-        ? "Đang tải ảnh xem trước..."
+        ? hasMediaPreviewError
+          ? "Không tải được ảnh xem trước (bấm Thử lại bên trên)"
+          : "Đang tải ảnh xem trước..."
         : "Chưa có ảnh công khai (không dùng ảnh demo)";
   return `
     <div
@@ -223,7 +228,13 @@ export function renderVisualEditorTab(ctx: EditorRenderContext): string {
             <button type="button" class="btn btn-sm ${previewWidth === 390 ? "btn-navy" : ""}" data-preview-width="390">390px</button>
             <button type="button" class="btn btn-sm ${previewWidth === 430 ? "btn-navy" : ""}" data-preview-width="430">430px</button>
           </div>
-          <span class="muted">Bấm trực tiếp vào chữ hoặc ảnh để chỉnh sửa</span>
+          <div class="actions-row">
+            ${
+              ctx.hasMediaPreviewError
+                ? `<button type="button" class="btn btn-sm" id="btn-editor-retry-media">↻ Thử tải lại ảnh</button>`
+                : `<span class="muted">Bấm trực tiếp vào chữ hoặc ảnh để chỉnh sửa</span>`
+            }
+          </div>
         </div>
 
         <div class="ed-phone-viewport">
@@ -241,7 +252,7 @@ export function renderVisualEditorTab(ctx: EditorRenderContext): string {
                   tabindex="0"
                   role="button"
                 >${esc(groomUpper)}</div>
-                ${renderPhotoPreviewBox("hero", "Ảnh chính cặp đôi", selectedSlotKey === "hero", effectiveSlots.hero, ctx.mediaBlobUrlMap)}
+                ${renderPhotoPreviewBox("hero", "Ảnh chính cặp đôi", selectedSlotKey === "hero", effectiveSlots.hero, ctx.mediaBlobUrlMap, ctx.hasMediaPreviewError)}
                 <div
                   class="ed-wb-name-bottom editor-clickable ${selectedSlotKey === "hero.bride" ? "is-selected" : ""}"
                   data-editor-slot="hero.bride"
@@ -297,7 +308,7 @@ export function renderVisualEditorTab(ctx: EditorRenderContext): string {
             <!-- Arch Photo Block -->
             <div class="ed-wb-section" data-ed-block="arch">
               <div class="ed-wb-heading">ẢNH VÒM (ARCH)</div>
-              ${renderPhotoPreviewBox("arch", "Ảnh vòm cặp đôi", selectedSlotKey === "arch", effectiveSlots.arch, ctx.mediaBlobUrlMap)}
+              ${renderPhotoPreviewBox("arch", "Ảnh vòm cặp đôi", selectedSlotKey === "arch", effectiveSlots.arch, ctx.mediaBlobUrlMap, ctx.hasMediaPreviewError)}
             </div>
 
             <!-- Dress Code Block -->
@@ -322,7 +333,7 @@ export function renderVisualEditorTab(ctx: EditorRenderContext): string {
               <div class="ed-wb-heading">ALBUM CƯỚI (4 KHUNG)</div>
               <div class="ed-wb-album-grid">
                 ${(["gallery-1", "gallery-2", "gallery-3", "gallery-4"] as ImageSlotKey[])
-                  .map((k, idx) => renderPhotoPreviewBox(k, `Ảnh album ${idx + 1}`, selectedSlotKey === k, effectiveSlots[k], ctx.mediaBlobUrlMap))
+                  .map((k, idx) => renderPhotoPreviewBox(k, `Ảnh album ${idx + 1}`, selectedSlotKey === k, effectiveSlots[k], ctx.mediaBlobUrlMap, ctx.hasMediaPreviewError))
                   .join("")}
               </div>
             </div>
@@ -591,7 +602,7 @@ export function applyEditorPreviewStyles(overrides: VisualOverridesPayload): voi
     }
   });
 
-  // Image slots in phone preview (object-fit: cover + focal point + zoom + rotate, zero distortion)
+  // Image slots in phone preview (object-fit: cover + focal point + rotation-compensated cover scale, zero gaps/distortion)
   document.querySelectorAll<HTMLImageElement>("[data-ed-img-slot]").forEach((img) => {
     const key = img.dataset.edImgSlot as ImageSlotKey | undefined;
     if (!key) return;
@@ -600,9 +611,13 @@ export function applyEditorPreviewStyles(overrides: VisualOverridesPayload): voi
     const py = ov?.posY ?? 50;
     const zoom = ov?.zoom ?? 1;
     const rotate = ov?.rotate ?? 0;
+    const box = img.parentElement;
+    const boxW = box?.clientWidth || 300;
+    const boxH = box?.clientHeight || 400;
+    const effectiveScale = computeCoverScaleForRotation(boxW, boxH, zoom, rotate);
     img.style.objectPosition = `${px}% ${py}%`;
     const parts: string[] = [];
-    if (zoom !== 1) parts.push(`scale(${zoom})`);
+    if (effectiveScale !== 1) parts.push(`scale(${effectiveScale})`);
     if (rotate !== 0) parts.push(`rotate(${rotate}deg)`);
     img.style.transform = parts.join(" ");
   });

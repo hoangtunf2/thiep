@@ -93,6 +93,23 @@
     return Math.min(max, Math.max(min, n));
   }
 
+  /**
+   * Computes minimum uniform scale so a rotated image completely covers its (boxW x boxH) frame with 0 gaps.
+   * Identical geometry formula to Admin Editor (`computeCoverScaleForRotation`).
+   */
+  function computeCoverScaleForRotation(boxW, boxH, zoom, rotateDeg) {
+    const safeZoom = clampNum(zoom, 1, 2);
+    const safeRot = clampNum(rotateDeg, -180, 180);
+    if (safeRot === 0 || Math.abs(safeRot) === 180) return safeZoom;
+    const w = boxW > 0 ? boxW : 300;
+    const h = boxH > 0 ? boxH : 400;
+    const rad = (Math.abs(safeRot) * Math.PI) / 180;
+    const c = Math.abs(Math.cos(rad));
+    const s = Math.abs(Math.sin(rad));
+    const minCover = Math.max(c + (h / w) * s, c + (w / h) * s);
+    return Number((safeZoom * minCover).toFixed(4));
+  }
+
   const ALLOWED_FONT_VARS = {
     condensed: "var(--cond)",
     serif: "var(--serif)",
@@ -269,11 +286,14 @@
   function applyWeddingWideImages(images, imageSlotsOverride) {
     const plan = planWb05WeddingImages(images, imageSlotsOverride);
 
-    const applyImgCrop = (imgEl, spec) => {
+    const applyImgCrop = (imgEl, spec, boxEl) => {
       imgEl.style.objectFit = "cover";
       imgEl.style.objectPosition = `${spec.posX}% ${spec.posY}%`;
+      const boxW = boxEl?.clientWidth || 300;
+      const boxH = boxEl?.clientHeight || 400;
+      const effectiveScale = computeCoverScaleForRotation(boxW, boxH, spec.zoom, spec.rotate || 0);
       const parts = [];
-      if (spec.zoom !== 1) parts.push(`scale(${spec.zoom})`);
+      if (effectiveScale !== 1) parts.push(`scale(${effectiveScale})`);
       if (spec.rotate && spec.rotate !== 0) parts.push(`rotate(${spec.rotate}deg)`);
       imgEl.style.transform = parts.join(" ");
     };
@@ -287,8 +307,8 @@
       img.alt = plan.heroImage.alt;
       img.loading = "eager";
       img.decoding = "async";
-      applyImgCrop(img, plan.heroImage);
       heroSlot.appendChild(img);
+      applyImgCrop(img, plan.heroImage, heroSlot);
     }
 
     // 2. Arch section: ONLY show when a real arch image exists; otherwise stay hidden
@@ -297,14 +317,14 @@
     if (archSection && archSlot) {
       while (archSlot.firstChild) archSlot.removeChild(archSlot.firstChild);
       if (plan.archImage) {
+        archSection.hidden = false;
         const img = document.createElement("img");
         img.src = plan.archImage.url;
         img.alt = plan.archImage.alt;
         img.loading = "lazy";
         img.decoding = "async";
-        applyImgCrop(img, plan.archImage);
         archSlot.appendChild(img);
-        archSection.hidden = false;
+        applyImgCrop(img, plan.archImage, archSlot);
       } else {
         archSection.hidden = true;
       }
@@ -324,6 +344,7 @@
         if (albumPrev) albumPrev.hidden = isSingle;
         if (albumNext) albumNext.hidden = isSingle;
         if (albumDots) albumDots.hidden = isSingle;
+        albumSection.hidden = false;
         plan.albumImages.forEach((item, idx) => {
           const slide = document.createElement("div");
           slide.className = "photo";
@@ -334,11 +355,10 @@
           img.alt = item.alt;
           img.loading = "lazy";
           img.decoding = "async";
-          applyImgCrop(img, item);
           slide.appendChild(img);
           albumTrack.appendChild(slide);
+          applyImgCrop(img, item, slide);
         });
-        albumSection.hidden = false;
       } else {
         albumSection.classList.remove("is-single");
         albumSection.hidden = true;
@@ -538,4 +558,5 @@
 
   globalScope.hydrateWb05Invitation = hydrateWb05Invitation;
   globalScope.planWb05WeddingImages = planWb05WeddingImages;
+  globalScope.computeCoverScaleForRotation = computeCoverScaleForRotation;
 })(typeof globalThis !== "undefined" ? globalThis : window);

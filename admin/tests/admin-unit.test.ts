@@ -28,11 +28,19 @@ import {
 import {
   EditorUndoStack,
   WB05_V14_EDITABLE_SCHEMA,
+  computeCoverScaleForRotation,
   createEmptyVisualOverrides,
   getEditableSchemaForTemplate,
+  mapRotatedDragDelta,
   resolveEffectiveImageSlots,
 } from "../src/editor-schema";
-import { fitDimensionsKeepingAspect } from "../src/image-compress";
+import {
+  applyExifOrientationTransform,
+  computeOrientedDimensions,
+  fitDimensionsKeepingAspect,
+  readJpegExifOrientation,
+} from "../src/image-compress";
+import { MediaBlobHydrator } from "../src/media-hydrator";
 import {
   DEFAULT_TEMPLATE_ID,
   DEFAULT_TEMPLATE_VERSION,
@@ -1213,5 +1221,142 @@ describe("Wedding Admin V1 — Round 1 Review Regressions (P0 & P1)", () => {
     expect(fitDimensionsKeepingAspect(4000, 3000, 1600)).toEqual({ width: 1600, height: 1200 });
     expect(fitDimensionsKeepingAspect(1200, 1600, 1000)).toEqual({ width: 750, height: 1000 });
     expect(fitDimensionsKeepingAspect(800, 600, 1600)).toEqual({ width: 800, height: 600 });
+  });
+
+  it("E1 Vòng 4 P1: EXIF orientation 1..8 parsing, upright dimension swap & transforms, loop-free MediaBlobHydrator, and rotation cover-scale parity", async () => {
+    // 1. Build synthetic JPEG APP1 EXIF with Orientation 1..8 (Little-Endian & Big-Endian)
+    const makeExifJpeg = (orientation: number, littleEndian: boolean) => {
+      const buf = new Uint8Array(40);
+      const view = new DataView(buf.buffer);
+      buf[0] = 0xff; buf[1] = 0xd8; // SOI
+      buf[2] = 0xff; buf[3] = 0xe1; // APP1
+      view.setUint16(4, 34, false); // segment length
+      buf.set([0x45, 0x78, 0x69, 0x66, 0x00, 0x00], 6); // "Exif\0\0"
+      const tiff = 12;
+      if (littleEndian) {
+        buf[tiff] = 0x49; buf[tiff + 1] = 0x49; // II
+      } else {
+        buf[tiff] = 0x4d; buf[tiff + 1] = 0x4d; // MM
+      }
+      view.setUint16(tiff + 2, 42, littleEndian);
+      view.setUint32(tiff + 4, 8, littleEndian); // IFD0 offset
+      const ifd = tiff + 8;
+      view.setUint16(ifd, 1, littleEndian); // 1 entry
+      view.setUint16(ifd + 2, 0x0112, littleEndian); // Orientation tag (entryOff + 0)
+      view.setUint16(ifd + 4, 3, littleEndian); // SHORT (entryOff + 2)
+      view.setUint32(ifd + 6, 1, littleEndian); // count=1 (entryOff + 4)
+      view.setUint16(ifd + 10, orientation, littleEndian); // value (entryOff + 8)
+      buf[38] = 0xff; buf[39] = 0xd9; // EOI
+      return buf;
+    };
+
+    for (let o = 1; o <= 8; o++) {
+      expect(readJpegExifOrientation(makeExifJpeg(o, true))).toBe(o);
+      expect(readJpegExifOrientation(makeExifJpeg(o, false))).toBe(o);
+      const dims = computeOrientedDimensions(120, 70, o);
+      if (o >= 5) {
+        expect(dims).toEqual({ width: 70, height: 120 });
+      } else {
+        expect(dims).toEqual({ width: 120, height: 70 });
+      }
+      const calls: number[][] = [];
+      applyExifOrientationTransform(
+        { transform: (...args: number[]) => calls.push(args) },
+        dims.width,
+        dims.height,
+        o,
+      );
+      expect(calls).toHaveLength(1);
+    }
+
+    // 2. P1 MediaBlobHydrator: offline / 401 / 404 NEVER loops infinitely even when onStateChanged triggers re-hydrate!
+    const hydrator = new MediaBlobHydrator();
+    let fetchCount = 0;
+    let renderCount = 0;
+    const triggerHydrate = async () => {
+      await hydrator.hydrate({
+        sessionGen: 1,
+        weddingId: "wed_A",
+        mediaIds: ["m1", "m2"],
+        fetchBlob: async () => {
+          fetchCount += 1;
+          throw new Error("Offline / 404");
+        },
+        isStillActive: () => true,
+        onStateChanged: () => {
+          renderCount += 1;
+          // Simulate render() calling hydrateEditorMediaBlobs() again immediately!
+          void triggerHydrate();
+        },
+      });
+    };
+    await triggerHydrate();
+    // Exactly 1 fetch per mediaId (2 total), 1 render, ZERO infinite loop!
+    expect(fetchCount).toBe(2);
+    expect(renderCount).toBe(1);
+    expect(hydrator.hasAnyError(1, "wed_A")).toBe(true);
+
+    // Calling hydrate again while errored -> 0 additional fetches!
+    await triggerHydrate();
+    expect(fetchCount).toBe(2);
+
+    // Manual retry clears errors & performs 1 controlled fetch per mediaId
+    hydrator.clearErrorsForWedding(1, "wed_A");
+    await hydrator.hydrate({
+      sessionGen: 1,
+      weddingId: "wed_A",
+      mediaIds: ["m1"],
+      fetchBlob: async () => {
+        fetchCount += 1;
+        return new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" });
+      },
+      isStillActive: () => true,
+      createObjectUrl: () => "blob:mock-m1",
+    });
+    expect(fetchCount).toBe(3);
+    expect(hydrator.getObjectUrlMap().get("m1")).toBe("blob:mock-m1");
+
+    // Wedding switch / logout revokes ObjectURLs cleanly
+    const revoked: string[] = [];
+    hydrator.reset((u) => revoked.push(u));
+    expect(revoked).toEqual(["blob:mock-m1"]);
+    expect(hydrator.getObjectUrlMap().size).toBe(0);
+
+    // 3. P2 Rotation cover-scale geometry: 0 blank gaps at 0/45/90/180 deg, exact Admin <-> WB-05 parity!
+    const resolverCode = fs.readFileSync(
+      path.resolve(process.cwd(), "../templates/public/templates/noir-editorial/14.0/wb05-live-resolver.js"),
+      "utf8",
+    );
+    const sandbox: Record<string, unknown> = { URL };
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(resolverCode, sandbox);
+    const wb05CoverScale = sandbox.computeCoverScaleForRotation as (
+      w: number,
+      h: number,
+      z: number,
+      rot: number,
+    ) => number;
+
+    for (const [w, h] of [
+      [300, 450],
+      [450, 300],
+      [300, 400],
+    ] as const) {
+      for (const deg of [0, 45, 90, 180]) {
+        const adminScale = computeCoverScaleForRotation(w, h, 1.35, deg);
+        const guestScale = wb05CoverScale(w, h, 1.35, deg);
+        expect(adminScale).toBe(guestScale);
+      }
+    }
+    // Exact Dot example: 300x450 rotated 90 deg at zoom 1.0 needs scale 1.5 (300*1.5 = 450 -> 0px gap!)
+    expect(computeCoverScaleForRotation(300, 450, 1.0, 90)).toBe(1.5);
+    expect(computeCoverScaleForRotation(300, 450, 1.35, 90)).toBe(2.025);
+    expect(computeCoverScaleForRotation(300, 450, 1.35, 0)).toBe(1.35);
+    expect(computeCoverScaleForRotation(300, 450, 1.35, 180)).toBe(1.35);
+
+    // Rotated drag-to-pan maps visual drag direction cleanly
+    const rot90Drag = mapRotatedDragDelta(10, 0, 90);
+    expect(Math.round(rot90Drag.dxLocal)).toBe(0);
+    expect(Math.round(rot90Drag.dyLocal)).toBe(-10);
   });
 });

@@ -41,6 +41,7 @@ import {
   EditorUndoStack,
   clampNumber,
   createEmptyVisualOverrides,
+  mapRotatedDragDelta,
   parseVisualOverridesFromTheme,
   type EditorFontChoice,
   type EditorHistorySnapshot,
@@ -51,6 +52,7 @@ import {
 } from "./editor-schema";
 import { applyEditorPreviewStyles, renderVisualEditorTab } from "./editor-view";
 import { prepareImageFileForUpload } from "./image-compress";
+import { MediaBlobHydrator } from "./media-hydrator";
 import type {
   AdminUser,
   CsvCommitResponse,
@@ -357,9 +359,8 @@ let detailReqGen = 0;
 let tabReqGen = 0;
 let csvOpGen = 0;
 let editorUploadOpGen = 0;
-let mediaHydrateGen = 0;
 const editorUndoStack = new EditorUndoStack();
-const editorMediaBlobUrls = new Map<string, string>();
+const editorMediaHydrator = new MediaBlobHydrator();
 let activeEditorPasteHandler: ((e: ClipboardEvent) => void) | null = null;
 let dashboardAbort: AbortController | null = null;
 let detailAbort: AbortController | null = null;
@@ -373,54 +374,30 @@ function clearEditorUploadPreview(): void {
 }
 
 function clearEditorMediaBlobUrls(): void {
-  mediaHydrateGen += 1;
-  for (const url of editorMediaBlobUrls.values()) {
-    URL.revokeObjectURL(url);
-  }
-  editorMediaBlobUrls.clear();
+  editorMediaHydrator.reset();
 }
 
 function hydrateEditorMediaBlobs(detail: WeddingDetailResponse): void {
   const targetWid = detail.wedding.id;
   const reqSessionGen = sessionStore.getGeneration();
-  const hydrateGen = ++mediaHydrateGen;
-  const managed = detail.media.filter(
-    (m) =>
-      m.visibility === "public" &&
-      m.url.includes("/api/v1/public/media/") &&
-      !editorMediaBlobUrls.has(m.id),
-  );
-  if (managed.length === 0) return;
+  const managedIds = detail.media
+    .filter((m) => m.visibility === "public" && m.url.includes("/api/v1/public/media/"))
+    .map((m) => m.id);
+  if (managedIds.length === 0) return;
 
-  void Promise.all(
-    managed.map(async (m) => {
-      try {
-        const blob = await adminApi.fetchAdminMediaBlob(targetWid, m.id, {
-          expectedSessionGen: reqSessionGen,
-        });
-        if (
-          hydrateGen !== mediaHydrateGen ||
-          reqSessionGen !== sessionStore.getGeneration() ||
-          state.selectedWeddingId !== targetWid
-        ) {
-          return;
-        }
-        const existing = editorMediaBlobUrls.get(m.id);
-        if (existing) URL.revokeObjectURL(existing);
-        editorMediaBlobUrls.set(m.id, URL.createObjectURL(blob));
-      } catch {
-        // Ignore aborted or missing blob preview gracefully
+  void editorMediaHydrator.hydrate({
+    sessionGen: reqSessionGen,
+    weddingId: targetWid,
+    mediaIds: managedIds,
+    fetchBlob: (wId, mId) =>
+      adminApi.fetchAdminMediaBlob(wId, mId, { expectedSessionGen: reqSessionGen }),
+    isStillActive: () =>
+      reqSessionGen === sessionStore.getGeneration() && state.selectedWeddingId === targetWid,
+    onStateChanged: () => {
+      if (state.detailTab === "editor" && state.selectedWeddingId === targetWid) {
+        render();
       }
-    }),
-  ).then(() => {
-    if (
-      hydrateGen === mediaHydrateGen &&
-      reqSessionGen === sessionStore.getGeneration() &&
-      state.selectedWeddingId === targetWid &&
-      state.detailTab === "editor"
-    ) {
-      render();
-    }
+    },
   });
 }
 
@@ -2197,7 +2174,11 @@ function renderDetailView(): string {
                   addingMedia: state.editorAddingMedia,
                   uploadingFile: state.editorUploadingFile,
                   uploadPreviewUrl: state.editorUploadPreviewUrl,
-                  mediaBlobUrlMap: editorMediaBlobUrls,
+                  mediaBlobUrlMap: editorMediaHydrator.getObjectUrlMap(),
+                  hasMediaPreviewError: editorMediaHydrator.hasAnyError(
+                    sessionStore.getGeneration(),
+                    state.detail.wedding.id,
+                  ),
                 })
               : state.detailTab === "guests"
               ? renderGuestsTab(state.detail, locked, canWrite)
@@ -3586,6 +3567,14 @@ function bindVisualEditorEvents(wid: string | null, markDirty: () => void): void
     });
   });
 
+  // Manual single-shot retry for failed media previews (zero automatic infinite loop)
+  document.getElementById("btn-editor-retry-media")?.addEventListener("click", () => {
+    if (!state.detail) return;
+    editorMediaHydrator.clearErrorsForWedding(sessionStore.getGeneration(), state.detail.wedding.id);
+    hydrateEditorMediaBlobs(state.detail);
+    render();
+  });
+
   // Left section selection
   document.querySelectorAll<HTMLElement>("[data-editor-section]").forEach((btn) => {
     if (btn.dataset.editorSlot) return;
@@ -3910,8 +3899,10 @@ function bindVisualEditorEvents(wid: string | null, markDirty: () => void): void
         const dx = ev.clientX - startX;
         const dy = ev.clientY - startY;
         if (Math.abs(dx) > 3 || Math.abs(dy) > 3) moved = true;
-        curPosX = Math.round(clampNumber(startPosX - (dx / rect.width) * 100, 0, 100));
-        curPosY = Math.round(clampNumber(startPosY - (dy / rect.height) * 100, 0, 100));
+        const rot = draft.visualOverrides.imageSlots[imgKey]?.rotate ?? 0;
+        const { dxLocal, dyLocal } = mapRotatedDragDelta(dx, dy, rot);
+        curPosX = Math.round(clampNumber(startPosX - (dxLocal / rect.width) * 100, 0, 100));
+        curPosY = Math.round(clampNumber(startPosY - (dyLocal / rect.height) * 100, 0, 100));
         selectedImgEl.style.objectPosition = `${curPosX}% ${curPosY}%`;
       });
 
@@ -3977,11 +3968,7 @@ function bindVisualEditorEvents(wid: string | null, markDirty: () => void): void
         ) {
           return;
         }
-        // Cache local preview blob URL immediately so editor displays draft image without waiting
-        const prevBlobUrl = editorMediaBlobUrls.get(res.media.id);
-        if (prevBlobUrl) URL.revokeObjectURL(prevBlobUrl);
-        editorMediaBlobUrls.set(res.media.id, URL.createObjectURL(prepared.file));
-
+        // Fetch the EXACT saved bytes from server for preview (guarantees Admin preview == Guest bytes!)
         pushUndo();
         state.editDraft.visualOverrides.imageSlots[imgKey] = {
           mode: "selected",

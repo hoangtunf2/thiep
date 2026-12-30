@@ -350,7 +350,12 @@ async function main() {
     })`);
     assert(afterCropEditor.g1 === seedMedia1.url, "Crop-only must keep gallery-1 default image");
     assert(afterCropEditor.g2 === seedMedia2.url, "Crop-only on gallery-1 must preserve gallery-2");
-    assert(afterCropEditor.g1Transform === "scale(1.35) rotate(90deg)", `Expected scale(1.35) rotate(90deg), got ${afterCropEditor.g1Transform}`);
+    assert(
+      afterCropEditor.g1Transform && afterCropEditor.g1Transform.includes("rotate(90deg)") && afterCropEditor.g1Transform.startsWith("scale("),
+      `Expected rotation-compensated scale(...) rotate(90deg), got ${afterCropEditor.g1Transform}`,
+    );
+    const editorScaleVal = Number(afterCropEditor.g1Transform.match(/scale\(([^)]+)\)/)?.[1] ?? "0");
+    assert(editorScaleVal >= 1.7, `Expected cover-compensated scale >= 1.7 for 3:4 box at 90deg zoom 1.35, got ${editorScaleVal}`);
 
     // Test viewport width switcher (360 -> 430 -> 390)
     await cdp.eval(`document.querySelector('[data-preview-width="360"]').click()`);
@@ -441,7 +446,14 @@ async function main() {
     assert(liveStyleCheck.heroLoaded, "Guest uploaded hero PNG must load cleanly (naturalWidth > 0)");
     assert(liveStyleCheck.albumCount === 3, `Expected 3 preserved album images after crop-only on gallery-1, got ${liveStyleCheck.albumCount}`);
     assert(liveStyleCheck.album0Src === seedMedia1.url, "Guest gallery-1 must keep seedMedia1");
-    assert(liveStyleCheck.album0Transform === "scale(1.35) rotate(90deg)", `Guest gallery-1 must apply scale(1.35) rotate(90deg), got ${liveStyleCheck.album0Transform}`);
+    assert(
+      liveStyleCheck.album0Transform &&
+        liveStyleCheck.album0Transform.includes("rotate(90deg)") &&
+        liveStyleCheck.album0Transform.startsWith("scale("),
+      `Guest gallery-1 must apply cover-compensated scale(...) rotate(90deg), got ${liveStyleCheck.album0Transform}`,
+    );
+    const guestScaleVal = Number(liveStyleCheck.album0Transform.match(/scale\(([^)]+)\)/)?.[1] ?? "0");
+    assert(guestScaleVal >= 1.65, `Expected guest cover-compensated scale >= 1.65 (4:5 album at 90deg zoom 1.35), got ${guestScaleVal}`);
     assert(liveStyleCheck.album1Src === seedMedia2.url, "Guest gallery-2 must keep seedMedia2");
     assert(liveStyleCheck.storage === 0, "Guest page must keep storage=0");
     await cdp.screenshot("02-wb05-with-overrides-390.png");

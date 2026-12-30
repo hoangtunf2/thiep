@@ -388,6 +388,50 @@ export function clampNumber(val: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, val));
 }
 
+/**
+ * Computes the exact minimum uniform scale factor required so a rotated image element
+ * filling a box (boxWidth x boxHeight) completely covers the entire box with ZERO blank gaps.
+ * Formula: s_min = max(|cos θ| + (H/W)|sin θ|, |cos θ| + (W/H)|sin θ|).
+ * Final applied scale = zoom * s_min.
+ */
+export function computeCoverScaleForRotation(
+  boxWidth: number,
+  boxHeight: number,
+  zoom: number,
+  rotateDeg: number,
+): number {
+  const safeZoom = clampNumber(zoom, 1, 2);
+  const safeRot = clampNumber(rotateDeg, -180, 180);
+  if (safeRot === 0 || Math.abs(safeRot) === 180) {
+    return safeZoom;
+  }
+  const w = boxWidth > 0 ? boxWidth : 300;
+  const h = boxHeight > 0 ? boxHeight : 400;
+  const rad = (Math.abs(safeRot) * Math.PI) / 180;
+  const c = Math.abs(Math.cos(rad));
+  const s = Math.abs(Math.sin(rad));
+  const minCover = Math.max(c + (h / w) * s, c + (w / h) * s);
+  return Number((safeZoom * minCover).toFixed(4));
+}
+
+/**
+ * Maps screen-space pointer drag (dx, dy) into image-space focal point delta (dPosX, dPosY)
+ * taking image rotation into account so dragging always moves the photo in the visual direction.
+ */
+export function mapRotatedDragDelta(
+  dx: number,
+  dy: number,
+  rotateDeg: number,
+): { dxLocal: number; dyLocal: number } {
+  const rad = (-clampNumber(rotateDeg, -180, 180) * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  return {
+    dxLocal: dx * c - dy * s,
+    dyLocal: dx * s + dy * c,
+  };
+}
+
 export interface EditorHistorySnapshot {
   brideName: string;
   groomName: string;
