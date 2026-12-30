@@ -48,13 +48,125 @@ export interface PublishedWeddingContent {
   publicGuestbook: boolean;
 }
 
+/**
+ * Validates and canonicalizes `theme.visualOverrides.imageSlots` against THIS wedding's
+ * public `media_assets` (Dot E1 R1 P1 fix).
+ * - Rejects private media, media belonging to another wedding/studio, or arbitrary URLs not in media_assets.
+ * - Preserves `mode: "cleared"` and crop-only (`mode: "unset"` / no mediaId & no url) cleanly.
+ */
+export async function validateAndCanonicalizeVisualOverridesMedia(
+  db: D1Database,
+  weddingId: string,
+  theme: Record<string, unknown>,
+): Promise<{ ok: true; theme: Record<string, unknown> } | { ok: false; message: string }> {
+  const vo = theme.visualOverrides as Record<string, unknown> | undefined;
+  if (!vo || typeof vo !== "object" || !vo.imageSlots || typeof vo.imageSlots !== "object") {
+    return { ok: true, theme };
+  }
+
+  const publicMediaRes = await db
+    .prepare(
+      `SELECT id, url, alt FROM media_assets
+       WHERE wedding_id = ? AND visibility = 'public'`,
+    )
+    .bind(weddingId)
+    .all<{ id: string; url: string; alt: string }>();
+
+  const byId = new Map(publicMediaRes.results.map((m) => [m.id, m]));
+  const byUrl = new Map(publicMediaRes.results.map((m) => [m.url, m]));
+
+  const nextImageSlots: Record<string, Record<string, unknown>> = {};
+  for (const [slotKey, rawSlot] of Object.entries(
+    vo.imageSlots as Record<string, Record<string, unknown>>,
+  )) {
+    if (!rawSlot || typeof rawSlot !== "object") continue;
+
+    const mode = rawSlot.mode as "unset" | "selected" | "cleared" | undefined;
+    const rawMediaId = typeof rawSlot.mediaId === "string" ? rawSlot.mediaId.trim() : "";
+    const rawUrl = typeof rawSlot.url === "string" ? rawSlot.url.trim() : "";
+
+    // Cleared slot (explicitly hidden by studio staff)
+    if (mode === "cleared" || (mode === undefined && rawSlot.url === "")) {
+      nextImageSlots[slotKey] = { mode: "cleared" };
+      continue;
+    }
+
+    // Crop-only override (keeps effective default image for this slot without replacing URL)
+    if ((mode === "unset" || mode === undefined) && !rawMediaId && !rawUrl) {
+      const cropOnly: Record<string, unknown> = { mode: "unset" };
+      if (typeof rawSlot.posX === "number") cropOnly.posX = rawSlot.posX;
+      if (typeof rawSlot.posY === "number") cropOnly.posY = rawSlot.posY;
+      if (typeof rawSlot.zoom === "number") cropOnly.zoom = rawSlot.zoom;
+      nextImageSlots[slotKey] = cropOnly;
+      continue;
+    }
+
+    // Selected image MUST belong to THIS wedding's public media_assets!
+    let matched: { id: string; url: string; alt: string } | undefined;
+    if (rawMediaId) {
+      matched = byId.get(rawMediaId);
+      if (!matched) {
+        return {
+          ok: false,
+          message: `Image slot "${slotKey}" references mediaId "${rawMediaId}" that is not a public media asset of this wedding`,
+        };
+      }
+      if (rawUrl && rawUrl !== matched.url) {
+        return {
+          ok: false,
+          message: `Image slot "${slotKey}" url does not match mediaId "${rawMediaId}"`,
+        };
+      }
+    } else if (rawUrl) {
+      matched = byUrl.get(rawUrl);
+      if (!matched) {
+        return {
+          ok: false,
+          message: `Image slot "${slotKey}" URL is not registered as a public media asset of this wedding`,
+        };
+      }
+    } else {
+      return {
+        ok: false,
+        message: `Image slot "${slotKey}" with mode "selected" requires a valid wedding mediaId or registered url`,
+      };
+    }
+
+    const canonical: Record<string, unknown> = {
+      mode: "selected",
+      mediaId: matched.id,
+      url: matched.url,
+      alt: sanitizePlainText(typeof rawSlot.alt === "string" && rawSlot.alt.trim() ? rawSlot.alt : matched.alt),
+    };
+    if (typeof rawSlot.posX === "number") canonical.posX = rawSlot.posX;
+    if (typeof rawSlot.posY === "number") canonical.posY = rawSlot.posY;
+    if (typeof rawSlot.zoom === "number") canonical.zoom = rawSlot.zoom;
+    nextImageSlots[slotKey] = canonical;
+  }
+
+  return {
+    ok: true,
+    theme: {
+      ...theme,
+      visualOverrides: {
+        ...vo,
+        imageSlots: nextImageSlots,
+      },
+    },
+  };
+}
+
 export function buildValidatedWeddingSnapshot(
   wedding: WeddingRow,
   events: WeddingEventRow[],
   media: MediaAssetRow[],
 ): PublishedWeddingContent {
   const theme = safeParseJsonObject(wedding.theme_json);
-  // Sanitize any visualOverrides plain-text fields defensively before publishing immutable snapshot
+  const publicMedia = media.filter((m) => m.visibility === "public");
+  const publicById = new Map(publicMedia.map((m) => [m.id, m]));
+  const publicByUrl = new Map(publicMedia.map((m) => [m.url, m]));
+
+  // Sanitize text slots AND enforce strict wedding-public-media membership on imageSlots before immutable publish
   if (theme.visualOverrides && typeof theme.visualOverrides === "object") {
     const vo = theme.visualOverrides as Record<string, unknown>;
     if (vo.textSlots && typeof vo.textSlots === "object") {
@@ -65,11 +177,43 @@ export function buildValidatedWeddingSnapshot(
       }
     }
     if (vo.imageSlots && typeof vo.imageSlots === "object") {
-      for (const slot of Object.values(vo.imageSlots as Record<string, Record<string, unknown>>)) {
-        if (slot && typeof slot.alt === "string") {
-          slot.alt = sanitizePlainText(slot.alt);
+      const sanitizedSlots: Record<string, Record<string, unknown>> = {};
+      for (const [k, slot] of Object.entries(
+        vo.imageSlots as Record<string, Record<string, unknown>>,
+      )) {
+        if (!slot || typeof slot !== "object") continue;
+        const mode = slot.mode as "unset" | "selected" | "cleared" | undefined;
+        if (mode === "cleared" || (mode === undefined && slot.url === "")) {
+          sanitizedSlots[k] = { mode: "cleared" };
+          continue;
         }
+        const mediaId = typeof slot.mediaId === "string" ? slot.mediaId : "";
+        const url = typeof slot.url === "string" ? slot.url : "";
+        if (!mediaId && !url) {
+          const cropOnly: Record<string, unknown> = { mode: "unset" };
+          if (typeof slot.posX === "number") cropOnly.posX = slot.posX;
+          if (typeof slot.posY === "number") cropOnly.posY = slot.posY;
+          if (typeof slot.zoom === "number") cropOnly.zoom = slot.zoom;
+          sanitizedSlots[k] = cropOnly;
+          continue;
+        }
+        const matched = (mediaId ? publicById.get(mediaId) : undefined) ?? (url ? publicByUrl.get(url) : undefined);
+        if (!matched) {
+          // Drop any stale/deleted/private/foreign image from published snapshot defensively!
+          continue;
+        }
+        const cleanSlot: Record<string, unknown> = {
+          mode: "selected",
+          mediaId: matched.id,
+          url: matched.url,
+          alt: sanitizePlainText(typeof slot.alt === "string" && slot.alt.trim() ? slot.alt : matched.alt),
+        };
+        if (typeof slot.posX === "number") cleanSlot.posX = slot.posX;
+        if (typeof slot.posY === "number") cleanSlot.posY = slot.posY;
+        if (typeof slot.zoom === "number") cleanSlot.zoom = slot.zoom;
+        sanitizedSlots[k] = cleanSlot;
       }
+      vo.imageSlots = sanitizedSlots;
     }
   }
   const draft = safeParseJsonObject(wedding.draft_content_json);

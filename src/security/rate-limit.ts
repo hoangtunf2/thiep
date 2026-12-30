@@ -162,6 +162,9 @@ export async function runLifecycleCleanup(
         .prepare(`DELETE FROM guests WHERE wedding_id = ? AND ${EXPIRY_FULL_PURGE_ELIGIBLE_SQL}`)
         .bind(w.id, w.id),
       db
+        .prepare(`DELETE FROM wedding_media_blobs WHERE wedding_id = ? AND ${EXPIRY_FULL_PURGE_ELIGIBLE_SQL}`)
+        .bind(w.id, w.id),
+      db
         .prepare(`DELETE FROM media_assets WHERE wedding_id = ? AND ${EXPIRY_FULL_PURGE_ELIGIBLE_SQL}`)
         .bind(w.id, w.id),
       db

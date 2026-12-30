@@ -155,6 +155,8 @@ interface AppState {
   editorSlotKey: TextSlotKey | ImageSlotKey | null;
   editorPreviewWidth: 360 | 390 | 430;
   editorAddingMedia: boolean;
+  editorUploadingFile: boolean;
+  editorUploadPreviewUrl: string | null;
 
   // Expiry tab live preview state
   extendDaysDraft: number;
@@ -303,6 +305,8 @@ function initialState(): AppState {
     editorSlotKey: "hero.groom",
     editorPreviewWidth: 390,
     editorAddingMedia: false,
+    editorUploadingFile: false,
+    editorUploadPreviewUrl: null,
 
     extendDaysDraft: 7,
     exactVnDatetimeDraft: "",
@@ -351,16 +355,27 @@ let dashboardReqGen = 0;
 let detailReqGen = 0;
 let tabReqGen = 0;
 let csvOpGen = 0;
+let editorUploadOpGen = 0;
 const editorUndoStack = new EditorUndoStack();
 let dashboardAbort: AbortController | null = null;
 let detailAbort: AbortController | null = null;
 let tabAbort: AbortController | null = null;
+
+function clearEditorUploadPreview(): void {
+  if (state.editorUploadPreviewUrl) {
+    URL.revokeObjectURL(state.editorUploadPreviewUrl);
+    state.editorUploadPreviewUrl = null;
+  }
+}
 
 function abortAllInFlight(): void {
   dashboardReqGen += 1;
   detailReqGen += 1;
   tabReqGen += 1;
   csvOpGen += 1;
+  editorUploadOpGen += 1;
+  clearEditorUploadPreview();
+  state.editorUploadingFile = false;
   dashboardAbort?.abort();
   detailAbort?.abort();
   tabAbort?.abort();
@@ -371,6 +386,8 @@ function abortAllInFlight(): void {
 
 function resetWeddingScopedState(): void {
   csvOpGen += 1;
+  editorUploadOpGen += 1;
+  clearEditorUploadPreview();
   editorUndoStack.clear();
   state.detail = null;
   state.detailError = null;
@@ -382,6 +399,7 @@ function resetWeddingScopedState(): void {
   state.editorSectionId = "hero";
   state.editorSlotKey = "hero.groom";
   state.editorAddingMedia = false;
+  state.editorUploadingFile = false;
   state.extendDaysDraft = 7;
   state.exactVnDatetimeDraft = "";
   state.confirmShortenChecked = false;
@@ -2118,6 +2136,8 @@ function renderDetailView(): string {
                   canWrite,
                   busy,
                   addingMedia: state.editorAddingMedia,
+                  uploadingFile: state.editorUploadingFile,
+                  uploadPreviewUrl: state.editorUploadPreviewUrl,
                 })
               : state.detailTab === "guests"
               ? renderGuestsTab(state.detail, locked, canWrite)
@@ -3689,7 +3709,7 @@ function bindVisualEditorEvents(wid: string | null, markDirty: () => void): void
     const imgKey = activeSlot as ImageSlotKey;
     const ensureImgSlot = () => {
       if (!draft.visualOverrides.imageSlots[imgKey]) {
-        draft.visualOverrides.imageSlots[imgKey] = { posX: 50, posY: 50, zoom: 1 };
+        draft.visualOverrides.imageSlots[imgKey] = { mode: "unset", posX: 50, posY: 50, zoom: 1 };
       }
       return draft.visualOverrides.imageSlots[imgKey]!;
     };
@@ -3697,10 +3717,33 @@ function bindVisualEditorEvents(wid: string | null, markDirty: () => void): void
     const imgSel = document.getElementById("ed-img-select") as HTMLSelectElement | null;
     imgSel?.addEventListener("change", () => {
       pushUndo();
-      const slot = ensureImgSlot();
-      slot.url = imgSel.value;
-      const found = state.detail?.media.find((m) => m.url === imgSel.value);
-      if (found) slot.alt = found.alt;
+      const val = imgSel.value;
+      const prev = draft.visualOverrides.imageSlots[imgKey];
+      const posX = prev?.posX ?? 50;
+      const posY = prev?.posY ?? 50;
+      const zoom = prev?.zoom ?? 1;
+      if (val === "__default__") {
+        if (posX === 50 && posY === 50 && zoom === 1) {
+          delete draft.visualOverrides.imageSlots[imgKey];
+        } else {
+          draft.visualOverrides.imageSlots[imgKey] = { mode: "unset", posX, posY, zoom };
+        }
+      } else if (val === "__cleared__") {
+        draft.visualOverrides.imageSlots[imgKey] = { mode: "cleared" };
+      } else {
+        const found = state.detail?.media.find((m) => m.visibility === "public" && m.id === val);
+        if (found) {
+          draft.visualOverrides.imageSlots[imgKey] = {
+            mode: "selected",
+            mediaId: found.id,
+            url: found.url,
+            alt: found.alt,
+            posX,
+            posY,
+            zoom,
+          };
+        }
+      }
       markDirty();
       render();
     });
@@ -3731,9 +3774,72 @@ function bindVisualEditorEvents(wid: string | null, markDirty: () => void): void
 
     document.getElementById("btn-editor-clear-img")?.addEventListener("click", () => {
       pushUndo();
-      ensureImgSlot().url = "";
+      draft.visualOverrides.imageSlots[imgKey] = { mode: "cleared" };
       markDirty();
       render();
+    });
+
+    const uploadInput = document.getElementById("ed-upload-file") as HTMLInputElement | null;
+    uploadInput?.addEventListener("change", async () => {
+      const file = uploadInput.files?.[0];
+      uploadInput.value = "";
+      if (!file || state.editorUploadingFile) return;
+
+      const allowedTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
+      if (!allowedTypes.has(file.type)) {
+        showToast("err", "Chỉ hỗ trợ ảnh JPG, PNG hoặc WebP.");
+        return;
+      }
+      if (file.size <= 0 || file.size > 512 * 1024) {
+        showToast("err", "Dung lượng ảnh vượt quá giới hạn 512 KB. Hãy nén nhẹ ảnh trước khi tải lên.");
+        return;
+      }
+
+      const altEl = document.getElementById("ed-upload-alt") as HTMLInputElement | null;
+      const altInput = altEl?.value.trim() || `Ảnh ${imgKey}`;
+      const reqSessionGen = sessionStore.getGeneration();
+      const targetWid = wid;
+      const opGen = ++editorUploadOpGen;
+
+      clearEditorUploadPreview();
+      state.editorUploadPreviewUrl = URL.createObjectURL(file);
+      state.editorUploadingFile = true;
+      render();
+
+      try {
+        const res = await adminApi.uploadMediaFile(targetWid, file, altInput, {
+          expectedSessionGen: reqSessionGen,
+        });
+        if (
+          opGen !== editorUploadOpGen ||
+          reqSessionGen !== sessionStore.getGeneration() ||
+          state.selectedWeddingId !== targetWid ||
+          !state.editDraft
+        ) {
+          return;
+        }
+        pushUndo();
+        state.editDraft.visualOverrides.imageSlots[imgKey] = {
+          mode: "selected",
+          mediaId: res.media.id,
+          url: res.media.url,
+          alt: res.media.alt,
+          posX: 50,
+          posY: 50,
+          zoom: 1,
+        };
+        markDirty();
+        clearEditorUploadPreview();
+        state.editorUploadingFile = false;
+        showToast("ok", `Đã tải ảnh lên (${Math.ceil(res.byteSize / 1024)} KB) và gắn vào khung ${imgKey}!`);
+        await openWeddingDetail(targetWid, "editor", { preserveDirtyDraft: true });
+      } catch (err) {
+        if (opGen !== editorUploadOpGen || reqSessionGen !== sessionStore.getGeneration()) return;
+        clearEditorUploadPreview();
+        state.editorUploadingFile = false;
+        showToast("err", formatApiErrorVi(err));
+        render();
+      }
     });
 
     document.getElementById("editor-add-media-form")?.addEventListener("submit", async (e) => {
@@ -3752,7 +3858,7 @@ function bindVisualEditorEvents(wid: string | null, markDirty: () => void): void
       state.editorAddingMedia = true;
       render();
       try {
-        await adminApi.addMedia(
+        const res = await adminApi.addMedia(
           targetWid,
           {
             objectKey: `${imgKey}-${crypto.randomUUID().slice(0, 8)}`,
@@ -3763,11 +3869,17 @@ function bindVisualEditorEvents(wid: string | null, markDirty: () => void): void
           },
           { expectedSessionGen: reqSessionGen },
         );
-        if (reqSessionGen !== sessionStore.getGeneration() || state.selectedWeddingId !== targetWid) return;
+        if (reqSessionGen !== sessionStore.getGeneration() || state.selectedWeddingId !== targetWid || !state.editDraft) return;
         pushUndo();
-        const slot = ensureImgSlot();
-        slot.url = urlInput;
-        slot.alt = altInput;
+        state.editDraft.visualOverrides.imageSlots[imgKey] = {
+          mode: "selected",
+          mediaId: res.media.id,
+          url: res.media.url,
+          alt: res.media.alt,
+          posX: 50,
+          posY: 50,
+          zoom: 1,
+        };
         markDirty();
         state.editorAddingMedia = false;
         showToast("ok", `Đã thêm ảnh vào kho thiệp và gắn vào khung ${imgKey}!`);

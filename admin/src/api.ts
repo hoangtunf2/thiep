@@ -329,13 +329,61 @@ export const adminApi = {
       visibility?: "public" | "private";
     },
     opts?: { expectedSessionGen?: number; signal?: AbortSignal },
-  ): Promise<{ media: unknown }> {
+  ): Promise<{ media: { id: string; url: string; alt: string } }> {
     return apiRequest(
       "POST",
       `/api/v1/admin/weddings/${encodeURIComponent(weddingId)}/media`,
       payload,
       { expectedSessionGen: opts?.expectedSessionGen, signal: opts?.signal },
     );
+  },
+
+  async uploadMediaFile(
+    weddingId: string,
+    file: File,
+    alt: string,
+    opts?: { expectedSessionGen?: number; signal?: AbortSignal },
+  ): Promise<{ media: { id: string; url: string; alt: string }; contentType: string; byteSize: number }> {
+    const boundGen = opts?.expectedSessionGen ?? sessionStore.getGeneration();
+    if (boundGen !== sessionStore.getGeneration()) {
+      throw new ApiError(0, "ABORTED", "Đã hủy tải ảnh do đổi phiên đăng nhập.", undefined, false, true);
+    }
+    const token = sessionStore.getToken();
+    if (!token) {
+      throw new ApiError(401, "UNAUTHORIZED", "Chưa đăng nhập.");
+    }
+    const form = new FormData();
+    form.append("file", file);
+    form.append("alt", alt);
+
+    let res: Response;
+    try {
+      res = await fetch(
+        `${getApiBaseUrl()}/api/v1/admin/weddings/${encodeURIComponent(weddingId)}/media/upload`,
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+          body: form,
+          signal: opts?.signal,
+        },
+      );
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        throw new ApiError(0, "ABORTED", "Yêu cầu tải ảnh đã hủy.", undefined, false, true);
+      }
+      throw new ApiError(0, "NETWORK_ERROR", "Lỗi kết nối khi tải ảnh.", undefined, true);
+    }
+
+    const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!res.ok) {
+      throw new ApiError(
+        res.status,
+        typeof data?.error === "string" ? data.error : `HTTP_${res.status}`,
+        typeof data?.message === "string" ? data.message : `Lỗi tải ảnh (HTTP ${res.status})`,
+        data?.details,
+      );
+    }
+    return data as { media: { id: string; url: string; alt: string }; contentType: string; byteSize: number };
   },
 
   async upsertEvent(

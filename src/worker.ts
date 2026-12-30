@@ -6,6 +6,7 @@ import { createAdminWeddingRoutes } from "./routes/admin-weddings";
 import { createAdminGuestRoutes } from "./routes/admin-guests";
 import { createAdminDeliveryRoutes } from "./routes/admin-deliveries";
 import { createPublicInviteRoutes } from "./routes/public-invites";
+import { createPublicMediaRoutes } from "./routes/public-media";
 import { createPublicRsvpRoutes } from "./routes/public-rsvp";
 import { createPublicWishRoutes } from "./routes/public-wishes";
 import { createSmokeAndContractRoutes } from "./routes/smoke";
@@ -37,6 +38,7 @@ export function createApp() {
   app.route("/api/v1/admin/weddings", createAdminGuestRoutes());
   app.route("/api/v1/admin/weddings", createAdminDeliveryRoutes());
   app.route("/api/v1/public/invitation", createPublicInviteRoutes());
+  app.route("/api/v1/public/media", createPublicMediaRoutes());
   app.route("/api/v1/public/rsvp", createPublicRsvpRoutes());
   app.route("/api/v1/public/wishes", createPublicWishRoutes());
 

@@ -1813,3 +1813,37 @@ th {
   border-top: 1px solid var(--border);
   margin: 14px 0;
 }
+
+.ed-status-pill {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--navy);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 10px;
+  margin-bottom: 12px;
+}
+
+.ed-upload-preview-wrap {
+  margin-bottom: 10px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  max-height: 120px;
+  display: flex;
+  justify-content: center;
+}
+
+.ed-upload-thumb {
+  max-width: 100%;
+  max-height: 120px;
+  object-fit: cover;
+  display: block;
+}
+
+.file-label-btn.is-disabled {
+  opacity: 0.55;
+  pointer-events: none;
+}

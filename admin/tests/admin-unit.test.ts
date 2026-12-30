@@ -30,6 +30,7 @@ import {
   WB05_V14_EDITABLE_SCHEMA,
   createEmptyVisualOverrides,
   getEditableSchemaForTemplate,
+  resolveEffectiveImageSlots,
 } from "../src/editor-schema";
 import {
   DEFAULT_TEMPLATE_ID,
@@ -1053,37 +1054,110 @@ describe("Wedding Admin V1 — Round 1 Review Regressions (P0 & P1)", () => {
     sandbox.globalThis = sandbox;
     vm.runInNewContext(resolverCode, sandbox);
     const planFn = sandbox.planWb05WeddingImages as (
-      images: Array<{ url: string; alt?: string }>,
-      slots?: Record<string, { url?: string; alt?: string; posX?: number; posY?: number; zoom?: number }>,
+      images: Array<{ id?: string; url: string; alt?: string }>,
+      slots?: Record<string, { mode?: string; mediaId?: string; url?: string; alt?: string; posX?: number; posY?: number; zoom?: number }>,
     ) => {
       heroImage: { url: string; posX: number; posY: number; zoom: number } | null;
       archImage: { url: string; posX: number; posY: number; zoom: number } | null;
-      albumImages: Array<{ url: string }>;
+      albumImages: Array<{ url: string; posX: number; posY: number; zoom: number }>;
       venueImage: null;
       dressImages: never[];
     };
 
-    const withExplicit = planFn(
-      [{ url: "https://cdn.example.invalid/fallback.webp" }],
-      {
-        hero: { url: "https://cdn.example.invalid/custom-hero.webp", posX: 35, posY: 25, zoom: 1.4 },
-        arch: { url: "https://cdn.example.invalid/custom-arch.webp", posX: 60, posY: 40, zoom: 1.2 },
-      },
-    );
+    const weddingMedia = [
+      { id: "m1", url: "https://cdn.example.invalid/m1.webp", alt: "Ảnh 1" },
+      { id: "m2", url: "https://cdn.example.invalid/m2.webp", alt: "Ảnh 2" },
+      { id: "m3", url: "https://cdn.example.invalid/m3.webp", alt: "Ảnh 3" },
+      { id: "m4", url: "https://cdn.example.invalid/m4.webp", alt: "Ảnh 4" },
+    ];
+
+    // 1. Registered media selection works with crop/zoom
+    const withExplicit = planFn(weddingMedia, {
+      hero: { mode: "selected", mediaId: "m2", url: "https://cdn.example.invalid/m2.webp", posX: 35, posY: 25, zoom: 1.4 },
+      arch: { mode: "selected", mediaId: "m3", url: "https://cdn.example.invalid/m3.webp", posX: 60, posY: 40, zoom: 1.2 },
+    });
     expect(withExplicit.heroImage).toMatchObject({
-      url: "https://cdn.example.invalid/custom-hero.webp",
+      url: "https://cdn.example.invalid/m2.webp",
       posX: 35,
       posY: 25,
       zoom: 1.4,
     });
-    expect(withExplicit.archImage?.url).toBe("https://cdn.example.invalid/custom-arch.webp");
+    expect(withExplicit.archImage?.url).toBe("https://cdn.example.invalid/m3.webp");
     expect(withExplicit.venueImage).toBeNull();
 
-    // Explicitly cleared hero -> null (no fallback to demo or images[0]!)
-    const clearedHero = planFn(
-      [{ url: "https://cdn.example.invalid/fallback.webp" }],
-      { hero: { url: "" } },
-    );
+    // 2. P1 Media Membership: foreign URL NOT in weddingMedia is strictly rejected!
+    const withForeign = planFn(weddingMedia, {
+      hero: { mode: "selected", url: "https://evil.example.invalid/foreign.webp", posX: 20, posY: 20, zoom: 1.1 },
+    });
+    expect(withForeign.heroImage?.url).toBe("https://cdn.example.invalid/m1.webp");
+
+    // 3. Explicitly cleared hero -> null (no fallback to demo or images[0]!)
+    const clearedHero = planFn(weddingMedia, { hero: { mode: "cleared" } });
     expect(clearedHero.heroImage).toBeNull();
+
+    // 4. P1 Crop-Only on gallery-1 preserves gallery-1 default AND preserves gallery-2..4!
+    const cropOnlyOverrides = {
+      "gallery-1": { mode: "unset" as const, posX: 25, posY: 75, zoom: 1.35 },
+    };
+    const guestCrop = planFn(weddingMedia, cropOnlyOverrides);
+    const editorCrop = resolveEffectiveImageSlots(weddingMedia, cropOnlyOverrides);
+    expect(guestCrop.albumImages).toHaveLength(4);
+    expect(guestCrop.albumImages[0]).toMatchObject({
+      url: "https://cdn.example.invalid/m1.webp",
+      posX: 25,
+      posY: 75,
+      zoom: 1.35,
+    });
+    expect(guestCrop.albumImages.map((x) => x.url)).toEqual([
+      editorCrop["gallery-1"].url,
+      editorCrop["gallery-2"].url,
+      editorCrop["gallery-3"].url,
+      editorCrop["gallery-4"].url,
+    ]);
+
+    // 5. P1 Clear ONLY gallery-2 -> hides ONLY gallery-2, keeps gallery-1, gallery-3, gallery-4!
+    const clearOneOverrides = {
+      "gallery-2": { mode: "cleared" as const },
+    };
+    const guestClearOne = planFn(weddingMedia, clearOneOverrides);
+    const editorClearOne = resolveEffectiveImageSlots(weddingMedia, clearOneOverrides);
+    expect(editorClearOne["gallery-2"].status).toBe("cleared");
+    expect(editorClearOne["gallery-2"].url).toBeNull();
+    expect(guestClearOne.albumImages.map((x) => x.url)).toEqual([
+      "https://cdn.example.invalid/m1.webp",
+      "https://cdn.example.invalid/m3.webp",
+      "https://cdn.example.invalid/m4.webp",
+    ]);
+
+    // 6. P1 Exact Editor <-> Guest parity across 0, 1, 2, 3, 4 images (zero overrides)
+    for (const count of [0, 1, 2, 3, 4]) {
+      const slice = weddingMedia.slice(0, count);
+      const gPlan = planFn(slice, {});
+      const ePlan = resolveEffectiveImageSlots(slice, {});
+      expect(ePlan.hero.url).toBe(gPlan.heroImage?.url ?? null);
+      expect(ePlan.arch.url).toBe(gPlan.archImage?.url ?? null);
+      const editorAlbumUrls = (["gallery-1", "gallery-2", "gallery-3", "gallery-4"] as const)
+        .map((k) => ePlan[k].url)
+        .filter((u): u is string => Boolean(u));
+      expect(editorAlbumUrls).toEqual(gPlan.albumImages.map((x) => x.url));
+    }
+  });
+
+  it("E1 Vòng 2: uploadMediaFile enforces session generation guard (no stale cross-session upload)", async () => {
+    setApiBaseUrl("https://wedding-core-preview.wedding-core.workers.dev");
+    const gen1 = sessionStore.setSession("upload-tok-1", "2027-01-01T00:00:00Z");
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    // Session rotates (logout / relogin) before upload starts -> MUST abort with 0 fetch calls
+    sessionStore.clear();
+    sessionStore.setSession("upload-tok-2", "2027-01-02T00:00:00Z");
+    const fakeFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], "test.png", { type: "image/png" });
+    await expect(
+      adminApi.uploadMediaFile("wed_A", fakeFile, "Alt", { expectedSessionGen: gen1 }),
+    ).rejects.toMatchObject({ isAborted: true });
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    fetchSpy.mockRestore();
+    sessionStore.clear();
   });
 });

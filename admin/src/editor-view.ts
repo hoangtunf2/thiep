@@ -2,8 +2,10 @@ import {
   ALLOWED_EDITOR_FONTS,
   ALLOWED_EDITOR_SWATCHES,
   getEditableSchemaForTemplate,
+  resolveEffectiveImageSlots,
   type EditableSlotDefinition,
   type EditorFontChoice,
+  type EffectiveImageSlotResult,
   type ImageSlotKey,
   type TextSlotKey,
   type VisualOverridesPayload,
@@ -31,6 +33,8 @@ export interface EditorRenderContext {
   canWrite: boolean;
   busy: boolean;
   addingMedia: boolean;
+  uploadingFile: boolean;
+  uploadPreviewUrl: string | null;
 }
 
 const FONT_CSS_MAP: Record<EditorFontChoice, string> = {
@@ -70,23 +74,31 @@ function renderPhotoPreviewBox(
   slotKey: ImageSlotKey,
   label: string,
   selected: boolean,
-  overrides: VisualOverridesPayload,
+  effectiveSlot: EffectiveImageSlotResult,
 ): string {
-  const ov = overrides.imageSlots[slotKey];
-  const url = ov?.url && ov.url.startsWith("https://") ? ov.url : "";
+  const url =
+    effectiveSlot.url &&
+    (effectiveSlot.url.startsWith("https://") || effectiveSlot.url.startsWith("http://"))
+      ? effectiveSlot.url
+      : "";
+  const emptyHint =
+    effectiveSlot.status === "cleared"
+      ? "Đã ẩn ảnh khỏi khung này"
+      : "Chưa có ảnh công khai (không dùng ảnh demo)";
   return `
     <div
       class="ed-photo-box editor-clickable ${selected ? "is-selected" : ""}"
       data-editor-slot="${esc(slotKey)}"
       data-editor-kind="image"
+      data-ed-slot-status="${esc(effectiveSlot.status)}"
       tabindex="0"
       role="button"
       aria-label="Chọn khung ảnh ${esc(label)}"
     >
       ${
         url
-          ? `<img class="ed-photo-img" data-ed-img-slot="${esc(slotKey)}" src="${esc(url)}" alt="${esc(ov?.alt || label)}" />`
-          : `<div class="ed-photo-empty"><span>${esc(slotKey)}</span><small>Chưa gắn ảnh (không dùng ảnh demo)</small></div>`
+          ? `<img class="ed-photo-img" data-ed-img-slot="${esc(slotKey)}" src="${esc(url)}" alt="${esc(effectiveSlot.alt || label)}" />`
+          : `<div class="ed-photo-empty"><span>${esc(slotKey)}</span><small>${esc(emptyHint)}</small></div>`
       }
     </div>
   `;
@@ -112,6 +124,8 @@ export function renderVisualEditorTab(ctx: EditorRenderContext): string {
   const activeSlot = findSlotDef(draft.templateId, draft.templateVersion, selectedSlotKey);
   const activeSection = schema.sections.find((s) => s.id === selectedSectionId) ?? schema.sections[0]!;
   const vo = draft.visualOverrides;
+  const publicMedia = detail.media.filter((m) => m.visibility === "public");
+  const effectiveSlots = resolveEffectiveImageSlots(publicMedia, vo.imageSlots);
 
   const groomUpper = (draft.groomName || "CHÚ RỂ").trim().toUpperCase();
   const brideUpper = (draft.brideName || "CÔ DÂU").trim().toUpperCase();
@@ -217,7 +231,7 @@ export function renderVisualEditorTab(ctx: EditorRenderContext): string {
                   tabindex="0"
                   role="button"
                 >${esc(groomUpper)}</div>
-                ${renderPhotoPreviewBox("hero", "Ảnh chính cặp đôi", selectedSlotKey === "hero", vo)}
+                ${renderPhotoPreviewBox("hero", "Ảnh chính cặp đôi", selectedSlotKey === "hero", effectiveSlots.hero)}
                 <div
                   class="ed-wb-name-bottom editor-clickable ${selectedSlotKey === "hero.bride" ? "is-selected" : ""}"
                   data-editor-slot="hero.bride"
@@ -273,7 +287,7 @@ export function renderVisualEditorTab(ctx: EditorRenderContext): string {
             <!-- Arch Photo Block -->
             <div class="ed-wb-section" data-ed-block="arch">
               <div class="ed-wb-heading">ẢNH VÒM (ARCH)</div>
-              ${renderPhotoPreviewBox("arch", "Ảnh vòm cặp đôi", selectedSlotKey === "arch", vo)}
+              ${renderPhotoPreviewBox("arch", "Ảnh vòm cặp đôi", selectedSlotKey === "arch", effectiveSlots.arch)}
             </div>
 
             <!-- Dress Code Block -->
@@ -298,7 +312,7 @@ export function renderVisualEditorTab(ctx: EditorRenderContext): string {
               <div class="ed-wb-heading">ALBUM CƯỚI (4 KHUNG)</div>
               <div class="ed-wb-album-grid">
                 ${(["gallery-1", "gallery-2", "gallery-3", "gallery-4"] as ImageSlotKey[])
-                  .map((k, idx) => renderPhotoPreviewBox(k, `Ảnh album ${idx + 1}`, selectedSlotKey === k, vo))
+                  .map((k, idx) => renderPhotoPreviewBox(k, `Ảnh album ${idx + 1}`, selectedSlotKey === k, effectiveSlots[k]))
                   .join("")}
               </div>
             </div>
@@ -336,7 +350,15 @@ export function renderVisualEditorTab(ctx: EditorRenderContext): string {
             `
             : activeSlot.kind === "text"
               ? renderTextInspector(activeSlot, draft, dis)
-              : renderImageInspector(activeSlot, detail, draft, dis, ctx.addingMedia)
+              : renderImageInspector(
+                  activeSlot,
+                  detail,
+                  effectiveSlots[activeSlot.key as ImageSlotKey],
+                  dis,
+                  ctx.addingMedia,
+                  ctx.uploadingFile,
+                  ctx.uploadPreviewUrl,
+                )
         }
       </aside>
     </div>
@@ -427,28 +449,40 @@ function renderTextInspector(
 function renderImageInspector(
   slotDef: EditableSlotDefinition,
   detail: WeddingDetailResponse,
-  draft: EditorRenderContext["draft"],
+  effectiveSlot: EffectiveImageSlotResult,
   dis: string,
   addingMedia: boolean,
+  uploadingFile: boolean,
+  uploadPreviewUrl: string | null,
 ): string {
   const key = slotDef.key as ImageSlotKey;
-  const ov = draft.visualOverrides.imageSlots[key] ?? {};
-  const currentUrl = ov.url ?? "";
-  const posX = ov.posX ?? 50;
-  const posY = ov.posY ?? 50;
-  const zoom = ov.zoom ?? 1;
+  const posX = effectiveSlot.posX;
+  const posY = effectiveSlot.posY;
+  const zoom = effectiveSlot.zoom;
   const publicMedia = detail.media.filter((m) => m.visibility === "public");
+
+  const statusText =
+    effectiveSlot.status === "default"
+      ? "Mặc định từ kho ảnh (khớp link khách)"
+      : effectiveSlot.status === "selected"
+        ? "Đã chọn riêng cho khung này"
+        : effectiveSlot.status === "cleared"
+          ? "Đã ẩn ảnh khỏi khung này"
+          : "Chưa có ảnh công khai";
 
   return `
     <div class="ed-prop-badge">Khung ảnh · <span class="mono">${esc(key)}</span></div>
+    <div class="ed-status-pill" data-ed-inspector-status="${esc(effectiveSlot.status)}">${esc(statusText)}</div>
+
     <div class="field">
       <label for="ed-img-select">Chọn từ kho ảnh của thiệp này (${publicMedia.length} ảnh)</label>
       <select id="ed-img-select" class="select" ${dis}>
-        <option value="" ${currentUrl === "" ? "selected" : ""}>— Trống (không gắn ảnh) —</option>
+        <option value="__default__" ${effectiveSlot.status === "default" || effectiveSlot.status === "empty" ? "selected" : ""}>— Theo thứ tự mặc định của kho ảnh —</option>
+        <option value="__cleared__" ${effectiveSlot.status === "cleared" ? "selected" : ""}>— Ẩn ảnh khỏi khung này —</option>
         ${publicMedia
           .map(
             (m) =>
-              `<option value="${esc(m.url)}" ${currentUrl === m.url ? "selected" : ""}>${esc(m.alt || m.object_key)}</option>`,
+              `<option value="${esc(m.id)}" ${effectiveSlot.status === "selected" && (effectiveSlot.mediaId === m.id || effectiveSlot.url === m.url) ? "selected" : ""}>${esc(m.alt || m.object_key)}</option>`,
           )
           .join("")}
       </select>
@@ -471,22 +505,37 @@ function renderImageInspector(
     </div>
 
     <div class="actions-row" style="margin-bottom:14px">
-      <button type="button" class="btn btn-sm" id="btn-editor-clear-img" ${dis || !currentUrl ? "disabled" : ""}>Xóa ảnh khỏi khung</button>
+      <button type="button" class="btn btn-sm" id="btn-editor-clear-img" ${dis || effectiveSlot.status === "cleared" || effectiveSlot.status === "empty" ? "disabled" : ""}>Xóa ảnh khỏi khung</button>
       <button type="button" class="btn btn-sm" id="btn-editor-reset-slot" ${dis}>Khôi phục khung</button>
     </div>
 
     <div class="ed-divider"></div>
+    <div class="field">
+      <label for="ed-upload-alt">Tải ảnh trực tiếp từ máy (JPG / PNG / WebP · tối đa 512 KB)</label>
+      <input id="ed-upload-alt" class="input" type="text" maxlength="160" placeholder="Mô tả ảnh (tùy chọn)..." ${dis || uploadingFile ? "disabled" : ""} />
+    </div>
+    ${
+      uploadPreviewUrl
+        ? `<div class="ed-upload-preview-wrap"><img class="ed-upload-thumb" src="${esc(uploadPreviewUrl)}" alt="Xem trước ảnh đang tải lên" /></div>`
+        : ""
+    }
+    <label class="btn btn-navy w-full file-label-btn ${dis || uploadingFile ? "is-disabled" : ""}">
+      ${icons.upload()} <span>${uploadingFile ? "Đang tải ảnh lên..." : "Chọn ảnh từ máy & gắn vào khung này"}</span>
+      <input id="ed-upload-file" class="sr-file-input" type="file" accept="image/jpeg,image/png,image/webp" ${dis || uploadingFile ? "disabled" : ""} />
+    </label>
+
+    <div class="ed-divider"></div>
     <form id="editor-add-media-form">
       <div class="field">
-        <label for="ed-new-media-url">Thêm ảnh mới vào kho thiệp (HTTPS)</label>
+        <label for="ed-new-media-url">Hoặc thêm ảnh bằng đường dẫn HTTPS</label>
         <input id="ed-new-media-url" class="input" type="url" required placeholder="https://..." ${dis} />
       </div>
       <div class="field">
         <label for="ed-new-media-alt">Mô tả ảnh (alt)</label>
         <input id="ed-new-media-alt" class="input" type="text" maxlength="160" placeholder="Ảnh cặp đôi..." ${dis} />
       </div>
-      <button type="submit" class="btn btn-navy w-full" ${dis || addingMedia ? "disabled" : ""}>
-        ${addingMedia ? "Đang lưu ảnh..." : "Thêm vào kho & gắn vào khung này"}
+      <button type="submit" class="btn w-full" ${dis || addingMedia ? "disabled" : ""}>
+        ${addingMedia ? "Đang lưu ảnh..." : "Thêm link ảnh vào kho & gắn khung"}
       </button>
     </form>
   `;

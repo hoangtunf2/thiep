@@ -165,6 +165,51 @@ async function main() {
   }, token);
   const wedB = wedBRes.wedding.id;
 
+  // Seed 2 real PNG images on Wedding A via Free-Tier D1 upload so Editor & Guest load real images (0 broken img errors)
+  const tinyPng = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+    0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41,
+    0x54, 0x08, 0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0x00,
+    0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d,
+    0xb0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
+    0x44, 0xae, 0x42, 0x60, 0x82,
+  ]);
+  const uploadSeedPng = async (name, alt) => {
+    const fd = new FormData();
+    fd.append("file", new File([tinyPng], name, { type: "image/png" }));
+    fd.append("alt", alt);
+    const r = await fetch(`${CORE_API}/api/v1/admin/weddings/${wedA}/media/upload`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+      body: fd,
+    });
+    assert(r.status === 201, `Seed PNG upload failed (${r.status})`);
+    return (await r.json()).media;
+  };
+  const seedMedia1 = await uploadSeedPng("seed-1.png", "Ảnh cưới 1");
+  const seedMedia2 = await uploadSeedPng("seed-2.png", "Ảnh cưới 2");
+
+  // Negative live check: P1 Media Membership rejects unregistered external URL with HTTP 400!
+  const badPatchRes = await fetch(`${CORE_API}/api/v1/admin/weddings/${wedA}`, {
+    method: "PATCH",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      theme: {
+        visualOverrides: {
+          schemaVersion: 1,
+          templateId: "noir-editorial",
+          templateVersion: "14.0",
+          textSlots: {},
+          imageSlots: { hero: { mode: "selected", url: "https://evil.example.invalid/unregistered.webp" } },
+        },
+      },
+    }),
+  });
+  assert(badPatchRes.status === 400, `Expected 400 for unregistered URL, got ${badPatchRes.status}`);
+
   await apiJson("POST", `/api/v1/admin/weddings/${wedA}/events`, {
     slug: "tiec-e1",
     side: "both",
@@ -222,6 +267,7 @@ async function main() {
     const cdp = new CdpClient(ws);
     await cdp.send("Page.enable");
     await cdp.send("Runtime.enable");
+    await cdp.send("DOM.enable");
     await cdp.setViewport(1440, 900, false);
 
     // 1. Login to Admin & open Wedding A -> Visual Editor tab
@@ -241,6 +287,58 @@ async function main() {
     // Verify 3-column layout & 0 horizontal overflow on 1440x900
     const editorOverflow = await cdp.eval(`document.documentElement.scrollWidth > window.innerWidth + 2`);
     assert(!editorOverflow, "Visual Editor has horizontal overflow on 1440x900");
+
+    // P1 Preview Parity BEFORE any override: Editor phone preview MUST show seedMedia1 at hero/gallery-1 & seedMedia2 at arch/gallery-2!
+    const initialParity = await cdp.eval(`({
+      hero: document.querySelector('[data-ed-img-slot="hero"]')?.getAttribute("src"),
+      arch: document.querySelector('[data-ed-img-slot="arch"]')?.getAttribute("src"),
+      g1: document.querySelector('[data-ed-img-slot="gallery-1"]')?.getAttribute("src"),
+      g2: document.querySelector('[data-ed-img-slot="gallery-2"]')?.getAttribute("src"),
+    })`);
+    assert(initialParity.hero === seedMedia1.url, `Hero parity mismatch: ${initialParity.hero}`);
+    assert(initialParity.arch === seedMedia2.url, `Arch parity mismatch: ${initialParity.arch}`);
+    assert(initialParity.g1 === seedMedia1.url, `gallery-1 parity mismatch: ${initialParity.g1}`);
+    assert(initialParity.g2 === seedMedia2.url, `gallery-2 parity mismatch: ${initialParity.g2}`);
+
+    // Upload a 3rd PNG file directly from computer via #ed-upload-file onto hero slot
+    const localUploadFile = path.join(userDataDir, "hero-from-pc.png");
+    fs.writeFileSync(localUploadFile, tinyPng);
+    await cdp.eval(`document.querySelector('#editor-phone-frame [data-editor-slot="hero"]').click()`);
+    await cdp.waitFor(`Boolean(document.getElementById("ed-upload-file"))`, 5000);
+    const docNode = await cdp.send("DOM.getDocument", { depth: -1 });
+    const fileInputNode = await cdp.send("DOM.querySelector", {
+      nodeId: docNode.root.nodeId,
+      selector: "#ed-upload-file",
+    });
+    assert(fileInputNode.nodeId > 0, "Could not locate #ed-upload-file");
+    await cdp.send("DOM.setFileInputFiles", {
+      nodeId: fileInputNode.nodeId,
+      files: [localUploadFile],
+    });
+    await cdp.waitFor(
+      `(() => { const s = document.querySelector('[data-ed-img-slot="hero"]')?.getAttribute("src"); return Boolean(s) && s !== ${JSON.stringify(seedMedia1.url)}; })()`,
+      15000,
+    );
+    const uploadedHeroUrl = await cdp.eval(`document.querySelector('[data-ed-img-slot="hero"]')?.getAttribute("src")`);
+    assert(uploadedHeroUrl && uploadedHeroUrl.includes("/api/v1/public/media/"), `Expected uploaded D1 public media URL, got ${uploadedHeroUrl}`);
+
+    // P1 Crop-only on gallery-1: change ONLY zoom=1.35 without picking URL -> gallery-1 keeps default AND gallery-2 stays intact!
+    await cdp.eval(`document.querySelector('#editor-phone-frame [data-editor-slot="gallery-1"]').click()`);
+    await cdp.waitFor(`Boolean(document.getElementById("ed-img-zoom"))`, 5000);
+    await cdp.eval(`(() => {
+      const el = document.getElementById("ed-img-zoom");
+      el.value = "1.35";
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await sleep(250);
+    const afterCropEditor = await cdp.eval(`({
+      g1: document.querySelector('[data-ed-img-slot="gallery-1"]')?.getAttribute("src"),
+      g2: document.querySelector('[data-ed-img-slot="gallery-2"]')?.getAttribute("src"),
+      g1Transform: document.querySelector('[data-ed-img-slot="gallery-1"]')?.style.transform,
+    })`);
+    assert(afterCropEditor.g1 === seedMedia1.url, "Crop-only must keep gallery-1 default image");
+    assert(afterCropEditor.g2 === seedMedia2.url, "Crop-only on gallery-1 must preserve gallery-2");
+    assert(afterCropEditor.g1Transform === "scale(1.35)", `Expected scale(1.35), got ${afterCropEditor.g1Transform}`);
 
     // Test viewport width switcher (360 -> 430 -> 390)
     await cdp.eval(`document.querySelector('[data-preview-width="360"]').click()`);
@@ -301,16 +399,38 @@ async function main() {
     const liveStyleCheck = await cdp.eval(`(() => {
       const el = document.getElementById("hero-groom-name");
       const cs = getComputedStyle(el);
+      const heroImg = document.querySelector('[data-photo-slot="hero"] img');
+      const albumMap = new Map();
+      for (const el of document.querySelectorAll('#album-track [data-photo-slot^="album-"]')) {
+        const slot = el.getAttribute("data-photo-slot");
+        const img = el.querySelector("img");
+        if (slot && img && !albumMap.has(slot)) albumMap.set(slot, img);
+      }
+      const albumImgs = ["album-1", "album-2", "album-3", "album-4"]
+        .map((k) => albumMap.get(k))
+        .filter(Boolean);
       return {
         text: el?.textContent,
         color: cs.color,
         inlineFont: el?.style.fontFamily,
+        heroSrc: heroImg?.getAttribute("src"),
+        heroLoaded: Boolean(heroImg && heroImg.complete && heroImg.naturalWidth > 0),
+        albumCount: albumImgs.length,
+        album0Src: albumImgs[0]?.getAttribute("src"),
+        album0Transform: albumImgs[0]?.style.transform,
+        album1Src: albumImgs[1]?.getAttribute("src"),
         storage: localStorage.length + sessionStorage.length,
       };
     })()`);
     assert(liveStyleCheck.text === "NGUYỄN HOÀNG MINH NHẬT", `Expected long VN groom name, got ${liveStyleCheck.text}`);
     assert(liveStyleCheck.color === "rgb(159, 18, 57)", `Expected crimson #9F1239 override, got ${liveStyleCheck.color}`);
     assert(liveStyleCheck.inlineFont.includes("--serif"), `Expected serif font override, got ${liveStyleCheck.inlineFont}`);
+    assert(liveStyleCheck.heroSrc === uploadedHeroUrl, `Guest hero must match uploaded PNG (${uploadedHeroUrl}), got ${liveStyleCheck.heroSrc}`);
+    assert(liveStyleCheck.heroLoaded, "Guest uploaded hero PNG must load cleanly (naturalWidth > 0)");
+    assert(liveStyleCheck.albumCount === 3, `Expected 3 preserved album images after crop-only on gallery-1, got ${liveStyleCheck.albumCount}`);
+    assert(liveStyleCheck.album0Src === seedMedia1.url, "Guest gallery-1 must keep seedMedia1");
+    assert(liveStyleCheck.album0Transform === "scale(1.35)", `Guest gallery-1 must apply scale(1.35), got ${liveStyleCheck.album0Transform}`);
+    assert(liveStyleCheck.album1Src === seedMedia2.url, "Guest gallery-2 must keep seedMedia2");
     assert(liveStyleCheck.storage === 0, "Guest page must keep storage=0");
     await cdp.screenshot("02-wb05-with-overrides-390.png");
 

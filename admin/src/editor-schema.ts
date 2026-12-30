@@ -28,12 +28,113 @@ export interface TextSlotOverride {
   customText?: string;
 }
 
+export type ImageSlotMode = "unset" | "selected" | "cleared";
+
 export interface ImageSlotOverride {
+  mode?: ImageSlotMode;
+  mediaId?: string;
   url?: string;
   alt?: string;
   posX?: number;
   posY?: number;
   zoom?: number;
+}
+
+export interface EffectiveImageSlotResult {
+  key: ImageSlotKey;
+  status: "default" | "selected" | "cleared" | "empty";
+  mediaId: string | null;
+  url: string | null;
+  alt: string;
+  posX: number;
+  posY: number;
+  zoom: number;
+}
+
+export interface WeddingMediaSummary {
+  id?: string;
+  url: string;
+  alt: string;
+}
+
+/**
+ * Canonical 3-state image slot resolver shared identically between Admin Editor and Guest WB-05 V14.
+ * - Strictly intersects overrides against `publicMedia` of THIS wedding (never accepts foreign URLs).
+ * - Crop-only overrides (`mode: "unset"` or no mediaId/url) preserve the slot's default image AND keep other album slots intact!
+ * - Explicit `mode: "cleared"` hides ONLY that slot without affecting sibling slots.
+ */
+export function resolveEffectiveImageSlots(
+  publicMedia: readonly WeddingMediaSummary[],
+  imageSlots: Partial<Record<ImageSlotKey, ImageSlotOverride>> | undefined | null,
+): Record<ImageSlotKey, EffectiveImageSlotResult> {
+  const byId = new Map<string, WeddingMediaSummary>();
+  const byUrl = new Map<string, WeddingMediaSummary>();
+  for (const m of publicMedia) {
+    if (m.id) byId.set(m.id, m);
+    if (m.url) byUrl.set(m.url, m);
+  }
+
+  const defaults: Record<ImageSlotKey, WeddingMediaSummary | null> = {
+    hero: publicMedia[0] ?? null,
+    arch: publicMedia.length >= 2 ? (publicMedia[1] ?? null) : null,
+    "gallery-1": publicMedia.length >= 2 ? (publicMedia[0] ?? null) : null,
+    "gallery-2": publicMedia.length >= 2 ? (publicMedia[1] ?? null) : null,
+    "gallery-3": publicMedia.length >= 3 ? (publicMedia[2] ?? null) : null,
+    "gallery-4": publicMedia.length >= 4 ? (publicMedia[3] ?? null) : null,
+  };
+
+  const keys: ImageSlotKey[] = ["hero", "arch", "gallery-1", "gallery-2", "gallery-3", "gallery-4"];
+  const out = {} as Record<ImageSlotKey, EffectiveImageSlotResult>;
+
+  for (const key of keys) {
+    const ov = imageSlots?.[key];
+    const def = defaults[key];
+    const posX = clampNumber(ov?.posX ?? 50, 0, 100);
+    const posY = clampNumber(ov?.posY ?? 50, 0, 100);
+    const zoom = clampNumber(ov?.zoom ?? 1, 1, 2);
+
+    if (ov?.mode === "cleared" || (ov?.mode === undefined && ov?.url === "")) {
+      out[key] = { key, status: "cleared", mediaId: null, url: null, alt: "", posX, posY, zoom };
+      continue;
+    }
+
+    const wantsSelected = ov?.mode === "selected" || Boolean(ov?.mediaId) || Boolean(ov?.url);
+    if (wantsSelected && ov) {
+      const matched =
+        (ov.mediaId ? byId.get(ov.mediaId) : undefined) ??
+        (ov.url ? byUrl.get(ov.url) : undefined);
+      if (matched) {
+        out[key] = {
+          key,
+          status: "selected",
+          mediaId: matched.id ?? null,
+          url: matched.url,
+          alt: (ov.alt && ov.alt.trim()) || matched.alt || "Ảnh cặp đôi",
+          posX,
+          posY,
+          zoom,
+        };
+        continue;
+      }
+    }
+
+    if (def) {
+      out[key] = {
+        key,
+        status: "default",
+        mediaId: def.id ?? null,
+        url: def.url,
+        alt: def.alt || "Ảnh cặp đôi",
+        posX,
+        posY,
+        zoom,
+      };
+    } else {
+      out[key] = { key, status: "empty", mediaId: null, url: null, alt: "", posX, posY, zoom };
+    }
+  }
+
+  return out;
 }
 
 export interface VisualOverridesPayload {

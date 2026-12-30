@@ -20,6 +20,7 @@ describe("Migration Upgrade — Valid V1 Schema Data (Multiple Active Tokens) to
       "invitations",
       "guest_events",
       "guests",
+      "wedding_media_blobs",
       "media_assets",
       "publication_revisions",
       "wedding_events",

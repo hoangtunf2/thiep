@@ -2,9 +2,11 @@ import { Hono } from "hono";
 import type { AppEnv } from "../worker";
 import { assertWeddingMembership, requireAdminAuth } from "../auth/permissions";
 import {
+  MAX_MEDIA_UPLOAD_BYTES,
   createMediaAssetSchema,
   createWeddingEventSchema,
   createWeddingSchema,
+  detectSafeImageContentType,
   sanitizePlainText,
   updateWeddingExpirySchema,
   updateWeddingSchema,
@@ -17,6 +19,7 @@ import {
   publishWeddingRevision,
   safeParseJsonObject,
   updateWeddingExpiry,
+  validateAndCanonicalizeVisualOverridesMedia,
 } from "../domain/weddings/service";
 import type {
   MediaAssetRow,
@@ -276,9 +279,24 @@ export function createAdminWeddingRoutes() {
       );
     }
 
-    const mergedTheme = parsed.data.theme
+    let mergedTheme = parsed.data.theme
       ? { ...safeParseJsonObject(existing.theme_json), ...parsed.data.theme }
       : safeParseJsonObject(existing.theme_json);
+
+    if (parsed.data.theme?.visualOverrides) {
+      const mediaCheck = await validateAndCanonicalizeVisualOverridesMedia(
+        c.env.DB,
+        weddingId,
+        mergedTheme,
+      );
+      if (!mediaCheck.ok) {
+        return c.json(
+          { error: "VALIDATION_ERROR", message: mediaCheck.message },
+          400,
+        );
+      }
+      mergedTheme = mediaCheck.theme;
+    }
     const mergedDraft = parsed.data.draftContent
       ? { ...safeParseJsonObject(existing.draft_content_json), ...parsed.data.draftContent }
       : safeParseJsonObject(existing.draft_content_json);
@@ -550,6 +568,116 @@ export function createAdminWeddingRoutes() {
       .first<MediaAssetRow>();
 
     return c.json({ media: saved }, 201);
+  });
+
+  // Upload real image file from studio computer into Free-Tier D1 blob storage (max 512 KB, JPEG/PNG/WebP magic-byte verified)
+  router.post("/:id/media/upload", async (c) => {
+    const admin = c.get("adminUser");
+    const weddingId = c.req.param("id");
+    const membership = await assertWeddingMembership(c.env.DB, admin, weddingId, [
+      "owner",
+      "editor",
+    ]);
+    if (!membership) {
+      return c.json({ error: "FORBIDDEN", message: "Access denied" }, 403);
+    }
+    const writableState = await checkWeddingWritableState(c.env.DB, weddingId);
+    if (writableState === "purged" || writableState === "expired") {
+      return c.json(
+        {
+          error: writableState === "purged" ? "WEDDING_PURGED" : "WEDDING_EXPIRED",
+          message: "Purged or expired wedding cannot be modified",
+        },
+        410,
+      );
+    }
+
+    const existingCountRow = await c.env.DB.prepare(
+      "SELECT COUNT(*) AS cnt FROM media_assets WHERE wedding_id = ? AND visibility = 'public'",
+    )
+      .bind(weddingId)
+      .first<{ cnt: number }>();
+    if ((existingCountRow?.cnt ?? 0) >= 30) {
+      return c.json(
+        { error: "VALIDATION_ERROR", message: "Maximum 30 public images per wedding reached" },
+        400,
+      );
+    }
+
+    const formData = await c.req.formData().catch(() => null);
+    if (!formData) {
+      return c.json({ error: "VALIDATION_ERROR", message: "Expected multipart/form-data upload" }, 400);
+    }
+    const fileEntry = formData.get("file");
+    if (!(fileEntry instanceof File)) {
+      return c.json({ error: "VALIDATION_ERROR", message: "Missing image file field" }, 400);
+    }
+
+    const rawBytes = new Uint8Array(await fileEntry.arrayBuffer());
+    if (rawBytes.byteLength === 0 || rawBytes.byteLength > MAX_MEDIA_UPLOAD_BYTES) {
+      return c.json(
+        {
+          error: "VALIDATION_ERROR",
+          message: `Image size must be between 1 byte and ${Math.round(MAX_MEDIA_UPLOAD_BYTES / 1024)} KB`,
+        },
+        400,
+      );
+    }
+
+    const detectedMime = detectSafeImageContentType(rawBytes);
+    if (!detectedMime) {
+      return c.json(
+        {
+          error: "VALIDATION_ERROR",
+          message: "Unsupported or invalid image format. Only JPEG, PNG, and WebP are allowed.",
+        },
+        400,
+      );
+    }
+
+    const rawAlt = typeof formData.get("alt") === "string" ? String(formData.get("alt")) : "";
+    const alt = sanitizePlainText(rawAlt || fileEntry.name || "Ảnh cưới").slice(0, 160) || "Ảnh cưới";
+    const mediaId = `med_${crypto.randomUUID()}`;
+    const objectKey = `upload-${mediaId}`;
+    const origin = new URL(c.req.url).origin;
+    const publicUrl = `${origin}/api/v1/public/media/${encodeURIComponent(weddingId)}/${encodeURIComponent(mediaId)}`;
+    const nowIso = new Date().toISOString();
+    const sortOrder = (existingCountRow?.cnt ?? 0) + 1;
+
+    const batchRes = await runAtomicBatch(c.env.DB, [
+      c.env.DB.prepare(
+        `INSERT INTO media_assets (id, wedding_id, object_key, url, width, height, alt, sort_order, visibility)
+         SELECT ?, ?, ?, ?, NULL, NULL, ?, ?, 'public'
+         WHERE EXISTS (
+           SELECT 1 FROM weddings
+           WHERE id = ?
+             AND purged_at IS NULL
+             AND (expires_at IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', expires_at) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+         )`,
+      ).bind(mediaId, weddingId, objectKey, publicUrl, alt, sortOrder, weddingId),
+      c.env.DB.prepare(
+        `INSERT INTO wedding_media_blobs (media_id, wedding_id, content_type, byte_size, data, created_at)
+         SELECT ?, ?, ?, ?, ?, ?
+         WHERE EXISTS (
+           SELECT 1 FROM media_assets WHERE id = ? AND wedding_id = ?
+         )`,
+      ).bind(mediaId, weddingId, detectedMime, rawBytes.byteLength, rawBytes, nowIso, mediaId, weddingId),
+    ]);
+
+    if ((batchRes[0]?.meta.changes ?? 0) === 0) {
+      return c.json(
+        { error: "WEDDING_EXPIRED", message: "Wedding expired or purged during upload" },
+        410,
+      );
+    }
+
+    const saved = await c.env.DB.prepare(
+      "SELECT * FROM media_assets WHERE id = ? AND wedding_id = ?",
+    )
+      .bind(mediaId, weddingId)
+      .first<MediaAssetRow>();
+
+    return c.json({ media: saved, contentType: detectedMime, byteSize: rawBytes.byteLength }, 201);
   });
 
   // Authenticated admin draft preview (never uses real guest token)

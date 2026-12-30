@@ -100,10 +100,12 @@
   };
 
   /**
-   * Pure image slot planner for live WB-05 guest invitations (T0 R1 P1 + E1 explicit slot overrides).
-   * - Accepts ONLY valid https:// wedding-wide images from explicit `imageSlots` or `dto.wedding.images`.
-   * - NEVER falls back to demo couple/dress/venue/album photos.
-   * - NEVER guesses venue or dress images from `wedding.images[]`.
+   * Pure 3-state image slot planner for live WB-05 guest invitations (identical parity with Admin Editor).
+   * - Strictly intersects override URLs against `dto.wedding.images` (never renders foreign URLs).
+   * - Crop-only override (`mode: "unset"` or `{ posX, posY, zoom }` without url) preserves the slot's
+   *   default image AND keeps all sibling gallery slots intact!
+   * - Explicit `mode: "cleared"` removes ONLY that slot without affecting sibling slots.
+   * - NEVER falls back to demo photos and NEVER guesses venue or dress images.
    */
   function planWb05WeddingImages(images, imageSlotsOverride) {
     const safeUrls = (Array.isArray(images) ? images : [])
@@ -114,45 +116,59 @@
       )
       .filter(Boolean);
 
+    const byUrl = new Map(safeUrls.map((m) => [m.url, m]));
     const slots = imageSlotsOverride && typeof imageSlotsOverride === "object" ? imageSlotsOverride : null;
-    const readExplicitSlot = (key) => {
-      if (!slots || !Object.prototype.hasOwnProperty.call(slots, key)) return undefined;
-      const raw = slots[key];
-      if (!raw || typeof raw !== "object") return undefined;
-      if (raw.url === "") return null; // Explicitly cleared by studio staff!
-      if (typeof raw.url === "string" && isSafeHttpsUrl(raw.url)) {
-        return {
-          url: raw.url,
-          alt: String(raw.alt || "Ảnh cặp đôi"),
-          posX: clampNum(raw.posX ?? 50, 0, 100),
-          posY: clampNum(raw.posY ?? 50, 0, 100),
-          zoom: clampNum(raw.zoom ?? 1, 1, 2),
-        };
-      }
-      return undefined;
+
+    const defaults = {
+      hero: safeUrls[0] || null,
+      arch: safeUrls.length >= 2 ? safeUrls[1] : null,
+      "gallery-1": safeUrls.length >= 2 ? safeUrls[0] : null,
+      "gallery-2": safeUrls.length >= 2 ? safeUrls[1] : null,
+      "gallery-3": safeUrls.length >= 3 ? safeUrls[2] : null,
+      "gallery-4": safeUrls.length >= 4 ? safeUrls[3] : null,
     };
 
-    const explicitHero = readExplicitSlot("hero");
-    const explicitArch = readExplicitSlot("arch");
+    const resolveSlot = (key) => {
+      const raw = slots && Object.prototype.hasOwnProperty.call(slots, key) ? slots[key] : null;
+      const def = defaults[key];
+      const posX = clampNum(raw?.posX ?? 50, 0, 100);
+      const posY = clampNum(raw?.posY ?? 50, 0, 100);
+      const zoom = clampNum(raw?.zoom ?? 1, 1, 2);
 
-    const heroImage = explicitHero !== undefined ? explicitHero : safeUrls[0] || null;
-    const archImage = explicitArch !== undefined ? explicitArch : safeUrls.length >= 2 ? safeUrls[1] : null;
+      if (raw && typeof raw === "object") {
+        if (raw.mode === "cleared" || (raw.mode === undefined && raw.url === "")) {
+          return null;
+        }
+        if (raw.mode === "selected" || (typeof raw.url === "string" && raw.url.trim())) {
+          const matched = typeof raw.url === "string" ? byUrl.get(raw.url.trim()) : null;
+          if (matched) {
+            return {
+              url: matched.url,
+              alt: String((raw.alt && String(raw.alt).trim()) || matched.alt || "Ảnh cặp đôi"),
+              posX,
+              posY,
+              zoom,
+            };
+          }
+          // Foreign/unregistered URL is rejected — fall back safely to default (if any) or null
+        }
+      }
 
-    const explicitGallery = ["gallery-1", "gallery-2", "gallery-3", "gallery-4"]
-      .map((k) => readExplicitSlot(k))
-      .filter((x) => x !== undefined && x !== null);
+      if (!def) return null;
+      return {
+        url: def.url,
+        alt: def.alt,
+        posX,
+        posY,
+        zoom,
+      };
+    };
 
-    const hasAnyExplicitGalleryKey =
-      slots &&
-      ["gallery-1", "gallery-2", "gallery-3", "gallery-4"].some((k) =>
-        Object.prototype.hasOwnProperty.call(slots, k),
-      );
-
-    const albumImages = hasAnyExplicitGalleryKey
-      ? explicitGallery
-      : safeUrls.length >= 2
-        ? safeUrls
-        : [];
+    const heroImage = resolveSlot("hero");
+    const archImage = resolveSlot("arch");
+    const albumImages = ["gallery-1", "gallery-2", "gallery-3", "gallery-4"]
+      .map((k) => resolveSlot(k))
+      .filter(Boolean);
 
     return {
       heroImage,
