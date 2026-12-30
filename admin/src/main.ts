@@ -41,12 +41,15 @@ import {
   EditorUndoStack,
   clampNumber,
   createEmptyVisualOverrides,
+  getEditableSchemaForTemplate,
   mapRotatedDragDelta,
+  parseOptionalMusicFromTheme,
   parseVisualOverridesFromTheme,
   type EditorFontChoice,
   type EditorHistorySnapshot,
   type EditorTextAlign,
   type ImageSlotKey,
+  type OptionalMusicConfig,
   type TextSlotKey,
   type VisualOverridesPayload,
 } from "./editor-schema";
@@ -100,6 +103,7 @@ interface EditWeddingDraft {
   background: string;
   publicGuestbook: boolean;
   visualOverrides: VisualOverridesPayload;
+  optionalMusic: OptionalMusicConfig;
 }
 
 interface CreateUserFormDraft {
@@ -159,6 +163,7 @@ interface AppState {
   editorPreviewWidth: 360 | 390 | 430;
   editorAddingMedia: boolean;
   editorUploadingFile: boolean;
+  editorUploadingAudio: boolean;
   editorUploadPreviewUrl: string | null;
 
   // Expiry tab live preview state
@@ -251,6 +256,7 @@ function draftFromDetail(detail: WeddingDetailResponse): EditWeddingDraft {
       w.templateId,
       w.templateVersion || defaultVersionForTemplateId(w.templateId),
     ),
+    optionalMusic: parseOptionalMusicFromTheme(w.theme),
   };
 }
 
@@ -309,6 +315,7 @@ function initialState(): AppState {
     editorPreviewWidth: 390,
     editorAddingMedia: false,
     editorUploadingFile: false,
+    editorUploadingAudio: false,
     editorUploadPreviewUrl: null,
 
     extendDaysDraft: 7,
@@ -435,6 +442,7 @@ function resetWeddingScopedState(): void {
   state.editorSlotKey = "hero.groom";
   state.editorAddingMedia = false;
   state.editorUploadingFile = false;
+  state.editorUploadingAudio = false;
   state.extendDaysDraft = 7;
   state.exactVnDatetimeDraft = "";
   state.confirmShortenChecked = false;
@@ -1101,14 +1109,20 @@ function renderTemplateLinkView(): string {
             </tr>
           </thead>
           <tbody>
-            <tr>
-              <td><strong>${esc(wb05.name)}</strong></td>
-              <td><span class="mono">${esc(wb05.id)}</span></td>
-              <td><strong>${esc(wb05.version)}</strong></td>
-              <td>
-                <a href="${esc(wb05.canonicalPreviewUrl)}" target="_blank" rel="noopener noreferrer">${esc(wb05.canonicalPreviewUrl)}</a>
-              </td>
-            </tr>
+            ${REGISTERED_TEMPLATES.filter((t) => t.hasGuestRenderer)
+              .map(
+                (t) => `
+                  <tr>
+                    <td><strong>${esc(t.name)}</strong></td>
+                    <td><span class="mono">${esc(t.id)}</span></td>
+                    <td><strong>${esc(t.version)}</strong></td>
+                    <td>
+                      <a href="${esc(t.canonicalPreviewUrl)}" target="_blank" rel="noopener noreferrer">${esc(t.canonicalPreviewUrl)}</a>
+                    </td>
+                  </tr>
+                `,
+              )
+              .join("")}
           </tbody>
         </table>
       </div>
@@ -1420,6 +1434,7 @@ function renderAppearanceTab(locked: boolean, canWrite: boolean): string {
             <label for="ap-template">Phong cách mẫu thiệp</label>
             <select id="ap-template" class="select" ${dis}>
               <option value="noir-editorial" ${d.templateId === "noir-editorial" ? "selected" : ""}>WB-05 · Noir Editorial (V14) — Sẵn sàng</option>
+              <option value="champagne-paper" ${d.templateId === "champagne-paper" ? "selected" : ""}>Champagne Paper (V18) — Sẵn sàng</option>
               <option value="ivory" ${d.templateId === "ivory" ? "selected" : ""} disabled>Ngà cổ điển (Ivory) — Chưa hỗ trợ hiển thị khách</option>
               <option value="minimal" ${d.templateId === "minimal" ? "selected" : ""} disabled>Tối giản hiện đại — Chưa hỗ trợ hiển thị khách</option>
               <option value="floral" ${d.templateId === "floral" ? "selected" : ""} disabled>Hoa lãng mạn — Chưa hỗ trợ hiển thị khách</option>
@@ -2173,6 +2188,7 @@ function renderDetailView(): string {
                   busy,
                   addingMedia: state.editorAddingMedia,
                   uploadingFile: state.editorUploadingFile,
+                  uploadingAudio: state.editorUploadingAudio,
                   uploadPreviewUrl: state.editorUploadPreviewUrl,
                   mediaBlobUrlMap: editorMediaHydrator.getObjectUrlMap(),
                   hasMediaPreviewError: editorMediaHydrator.hasAnyError(
@@ -2347,13 +2363,16 @@ async function saveCurrentWeddingDraft(opts?: {
     accent: d.accent.trim(),
     background: d.background.trim(),
   };
-  if (tplId === "noir-editorial" && tplVer === "14.0") {
+  if (getEditableSchemaForTemplate(tplId, tplVer)) {
     themePayload.visualOverrides = {
       ...d.visualOverrides,
       schemaVersion: 1,
       templateId: tplId,
       templateVersion: tplVer,
     };
+  }
+  if (tplId === "champagne-paper" && tplVer === "18.0") {
+    themePayload.optionalMusic = d.optionalMusic;
   }
   const payload = {
     title: d.title.trim(),
@@ -3609,6 +3628,56 @@ function bindVisualEditorEvents(wid: string | null, markDirty: () => void): void
     render();
   });
 
+  // Optional per-wedding audio upload & disable (Champagne V18)
+  const audioInput = document.getElementById("ed-upload-audio") as HTMLInputElement | null;
+  audioInput?.addEventListener("change", async () => {
+    const file = audioInput.files?.[0];
+    audioInput.value = "";
+    if (!file || state.editorUploadingAudio) return;
+    if (file.size <= 0 || file.size > 1024 * 1024) {
+      showToast("err", "Dung lượng nhạc vượt quá giới hạn 1 MB (khuyến nghị đoạn nhạc ~20 giây).");
+      return;
+    }
+    const reqSessionGen = sessionStore.getGeneration();
+    const targetWid = wid;
+    const opGen = ++editorUploadOpGen;
+    state.editorUploadingAudio = true;
+    render();
+    try {
+      const res = await adminApi.uploadAudioFile(targetWid, file, { expectedSessionGen: reqSessionGen });
+      if (
+        opGen !== editorUploadOpGen ||
+        reqSessionGen !== sessionStore.getGeneration() ||
+        state.selectedWeddingId !== targetWid ||
+        !state.editDraft
+      ) {
+        return;
+      }
+      state.editDraft.optionalMusic = {
+        enabled: true,
+        mediaId: res.media.id,
+        url: res.media.url,
+        durationSeconds: 20,
+      };
+      markDirty();
+      state.editorUploadingAudio = false;
+      showToast("ok", `Đã tải nhạc nền riêng (${Math.ceil(res.byteSize / 1024)} KB) — bấm Lưu nháp & Phát hành để áp dụng.`);
+      render();
+    } catch (err) {
+      if (opGen !== editorUploadOpGen || reqSessionGen !== sessionStore.getGeneration()) return;
+      state.editorUploadingAudio = false;
+      showToast("err", formatApiErrorVi(err));
+      render();
+    }
+  });
+
+  document.getElementById("btn-editor-disable-music")?.addEventListener("click", () => {
+    draft.optionalMusic = { enabled: false };
+    markDirty();
+    showToast("ok", "Đã tắt nhạc nền (trở về mặc định im lặng).");
+    render();
+  });
+
   // Undo / Redo
   document.getElementById("btn-editor-undo")?.addEventListener("click", () => {
     const cur = captureEditorSnapshot();
@@ -3645,6 +3714,9 @@ function bindVisualEditorEvents(wid: string | null, markDirty: () => void): void
   const isImageSlot =
     activeSlot === "hero" ||
     activeSlot === "arch" ||
+    activeSlot === "hero.photo" ||
+    activeSlot === "venue.photo" ||
+    activeSlot === "hands.photo" ||
     activeSlot.startsWith("gallery-");
 
   // Reset single selected slot
@@ -3676,11 +3748,11 @@ function bindVisualEditorEvents(wid: string | null, markDirty: () => void): void
         textUndoPushed = true;
       }
       const val = textEl.value;
-      if (textKey === "hero.groom") {
+      if (textKey === "hero.groom" || textKey === "couple.groom") {
         draft.groomName = val;
-      } else if (textKey === "hero.bride") {
+      } else if (textKey === "hero.bride" || textKey === "couple.bride") {
         draft.brideName = val;
-      } else if (textKey === "names.story") {
+      } else if (textKey === "names.story" || textKey === "welcome.copy") {
         draft.story = val;
       } else {
         ensureTextSlot().customText = val;
@@ -3690,17 +3762,28 @@ function bindVisualEditorEvents(wid: string | null, markDirty: () => void): void
       const groomUpper = (draft.groomName || "CHÚ RỂ").trim().toUpperCase();
       const brideUpper = (draft.brideName || "CÔ DÂU").trim().toUpperCase();
       const pairUpper = `${groomUpper} & ${brideUpper}`;
-      if (textKey === "hero.groom" || textKey === "hero.bride") {
+      if (
+        textKey === "hero.groom" ||
+        textKey === "hero.bride" ||
+        textKey === "couple.groom" ||
+        textKey === "couple.bride"
+      ) {
         const topEl = document.querySelector('[data-ed-text-slot="hero.groom"]');
         const botEl = document.querySelector('[data-ed-text-slot="hero.bride"]');
+        const cGroom = document.querySelector('[data-ed-text-slot="couple.groom"]');
+        const cBride = document.querySelector('[data-ed-text-slot="couple.bride"]');
+        const cSign = document.querySelector("[data-ed-champagne-sign]");
         const marq = document.querySelector(".ed-wb-marquee");
         const oval = document.querySelector(".ed-wb-oval-couple");
         const foot = document.querySelector(".ed-wb-footer strong");
         if (topEl) topEl.textContent = groomUpper;
         if (botEl) botEl.textContent = brideUpper;
+        if (cGroom) cGroom.textContent = draft.groomName.trim() || "Chú rể";
+        if (cBride) cBride.textContent = draft.brideName.trim() || "Cô dâu";
+        if (cSign) cSign.textContent = `${draft.groomName.trim() || "Chú rể"} & ${draft.brideName.trim() || "Cô dâu"}`;
         if (marq) marq.textContent = `${pairUpper} · ${pairUpper}`;
         if (oval) oval.textContent = pairUpper;
-        if (foot) foot.textContent = pairUpper;
+        if (foot && !cSign) foot.textContent = pairUpper;
       } else {
         const node = document.querySelector(`[data-ed-text-slot="${textKey}"]`);
         if (node) node.textContent = val;

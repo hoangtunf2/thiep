@@ -71,6 +71,7 @@ export const loginSchema = z.object({
 });
 
 const ALLOWED_TEXT_SLOT_KEYS = new Set([
+  // WB-05 Noir Editorial V14
   "hero.groom",
   "hero.bride",
   "hero.save",
@@ -78,20 +79,30 @@ const ALLOWED_TEXT_SLOT_KEYS = new Set([
   "names.story",
   "dress.copy",
   "footer.copy",
+  // Champagne Paper V18
+  "hero.copy",
+  "couple.groom",
+  "couple.bride",
+  "welcome.copy",
 ]);
 
 const ALLOWED_IMAGE_SLOT_KEYS = new Set([
+  // WB-05 Noir Editorial V14
   "hero",
   "arch",
   "gallery-1",
   "gallery-2",
   "gallery-3",
   "gallery-4",
+  // Champagne Paper V18
+  "hero.photo",
+  "venue.photo",
+  "hands.photo",
 ]);
 
 const textSlotOverrideSchema = z
   .object({
-    fontFamily: z.enum(["condensed", "serif", "sans"]).optional(),
+    fontFamily: z.enum(["condensed", "serif", "sans", "script"]).optional(),
     fontSizeScale: z.number().min(0.75).max(1.35).optional(),
     color: z
       .string()
@@ -105,6 +116,56 @@ const textSlotOverrideSchema = z
   .strict();
 
 export const MAX_MEDIA_UPLOAD_BYTES = 512 * 1024; // 512 KB safe D1 Free Tier bound
+export const MAX_AUDIO_UPLOAD_BYTES = 1024 * 1024; // 1 MB safe D1 Free Tier bound (~20s audio clip)
+
+/**
+ * Verifies real audio magic bytes (MP3, M4A/MP4, OGG, WAV) so non-audio/HTML/script files are rejected.
+ */
+export function detectSafeAudioContentType(
+  bytes: Uint8Array,
+): "audio/mpeg" | "audio/mp4" | "audio/ogg" | "audio/wav" | null {
+  if (bytes.length < 12) return null;
+  // MP3 with ID3 tag: "ID3"
+  if (bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) {
+    return "audio/mpeg";
+  }
+  // Raw MP3 frame sync: FF FB / FF F3 / FF F2 / FF FA
+  if (bytes[0] === 0xff && (bytes[1]! & 0xe0) === 0xe0) {
+    return "audio/mpeg";
+  }
+  // M4A / MP4 ISO BMFF: "ftyp" at offset 4
+  if (
+    bytes[4] === 0x66 &&
+    bytes[5] === 0x74 &&
+    bytes[6] === 0x79 &&
+    bytes[7] === 0x70
+  ) {
+    return "audio/mp4";
+  }
+  // OGG: "OggS"
+  if (
+    bytes[0] === 0x4f &&
+    bytes[1] === 0x67 &&
+    bytes[2] === 0x67 &&
+    bytes[3] === 0x53
+  ) {
+    return "audio/ogg";
+  }
+  // WAV: RIFF....WAVE
+  if (
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x41 &&
+    bytes[10] === 0x56 &&
+    bytes[11] === 0x45
+  ) {
+    return "audio/wav";
+  }
+  return null;
+}
 
 /**
  * Verifies real image magic bytes (JPEG, PNG, WebP) so spoofed MIME/SVG/HTML uploads are rejected.
@@ -331,6 +392,21 @@ export const visualOverridesSchema = z
   })
   .strict();
 
+export const optionalMusicSchema = z
+  .object({
+    enabled: z.boolean(),
+    mediaId: z.string().min(1).max(80).optional(),
+    url: z
+      .string()
+      .max(1000)
+      .refine((v) => v === "" || isSafeAssetUrl(v), {
+        message: "Optional music URL must be empty or a safe asset URL",
+      })
+      .optional(),
+    durationSeconds: z.number().min(5).max(25).optional(),
+  })
+  .strict();
+
 const weddingThemeSchema = z
   .object({
     accent: z
@@ -342,6 +418,7 @@ const weddingThemeSchema = z
       .regex(/^#[0-9A-Fa-f]{6}$/)
       .optional(),
     visualOverrides: visualOverridesSchema.optional(),
+    optionalMusic: optionalMusicSchema.optional(),
   })
   .passthrough();
 

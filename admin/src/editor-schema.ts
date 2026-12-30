@@ -1,4 +1,4 @@
-export type EditorFontChoice = "condensed" | "serif" | "sans";
+export type EditorFontChoice = "condensed" | "serif" | "sans" | "script";
 export type EditorTextAlign = "left" | "center" | "right";
 
 export type TextSlotKey =
@@ -8,7 +8,11 @@ export type TextSlotKey =
   | "names.headline"
   | "names.story"
   | "dress.copy"
-  | "footer.copy";
+  | "footer.copy"
+  | "hero.copy"
+  | "couple.groom"
+  | "couple.bride"
+  | "welcome.copy";
 
 export type ImageSlotKey =
   | "hero"
@@ -16,7 +20,17 @@ export type ImageSlotKey =
   | "gallery-1"
   | "gallery-2"
   | "gallery-3"
-  | "gallery-4";
+  | "gallery-4"
+  | "hero.photo"
+  | "venue.photo"
+  | "hands.photo";
+
+export interface OptionalMusicConfig {
+  enabled: boolean;
+  mediaId?: string;
+  url?: string;
+  durationSeconds?: number;
+}
 
 export interface TextSlotOverride {
   fontFamily?: EditorFontChoice;
@@ -83,9 +97,22 @@ export function resolveEffectiveImageSlots(
     "gallery-2": publicMedia.length >= 2 ? (publicMedia[1] ?? null) : null,
     "gallery-3": publicMedia.length >= 3 ? (publicMedia[2] ?? null) : null,
     "gallery-4": publicMedia.length >= 4 ? (publicMedia[3] ?? null) : null,
+    "hero.photo": publicMedia[0] ?? null,
+    "venue.photo": null,
+    "hands.photo": null,
   };
 
-  const keys: ImageSlotKey[] = ["hero", "arch", "gallery-1", "gallery-2", "gallery-3", "gallery-4"];
+  const keys: ImageSlotKey[] = [
+    "hero",
+    "arch",
+    "gallery-1",
+    "gallery-2",
+    "gallery-3",
+    "gallery-4",
+    "hero.photo",
+    "venue.photo",
+    "hands.photo",
+  ];
   const out = {} as Record<ImageSlotKey, EffectiveImageSlotResult>;
 
   for (const key of keys) {
@@ -180,6 +207,7 @@ export interface TemplateEditableSchema {
 export const ALLOWED_EDITOR_FONTS: ReadonlyArray<{ value: EditorFontChoice; label: string }> = [
   { value: "condensed", label: "Barlow Condensed (Tiêu đề tạp chí)" },
   { value: "serif", label: "Cormorant Garamond (Thanh lịch có chân)" },
+  { value: "script", label: "Great Vibes (Viết tay lãng mạn)" },
   { value: "sans", label: "Không chân hệ thống (Rõ nét dễ đọc)" },
 ];
 
@@ -337,6 +365,140 @@ export const WB05_V14_EDITABLE_SCHEMA: TemplateEditableSchema = {
   ],
 };
 
+/**
+ * Canonical Editable Schema for Champagne Paper (V18), mapped directly from editable-manifest.json.
+ */
+export const CHAMPAGNE_V18_EDITABLE_SCHEMA: TemplateEditableSchema = {
+  schemaVersion: 1,
+  templateId: "champagne-paper",
+  templateVersion: "18.0",
+  sections: [
+    {
+      id: "hero",
+      label: "Ảnh cưới chính & Lời mở đầu",
+      editable: true,
+      slots: [
+        {
+          key: "hero.photo",
+          kind: "image",
+          sectionId: "hero",
+          label: "Ảnh cưới chính (hero.photo)",
+        },
+        {
+          key: "hero.copy",
+          kind: "text",
+          sectionId: "hero",
+          label: "Câu mở đầu (nhiều dòng)",
+          defaultFont: "script",
+          defaultColor: "#F8F5EA",
+          defaultAlign: "center",
+          defaultText: "Từ hôm nay,\nmình cùng nhau\nđi hết tháng năm.",
+        },
+      ],
+    },
+    {
+      id: "welcome",
+      label: "Tên cặp đôi & Lời mời",
+      editable: true,
+      slots: [
+        {
+          key: "couple.groom",
+          kind: "text",
+          sectionId: "welcome",
+          label: "Tên chú rể (đồng bộ chữ ký cuối)",
+          coreField: "groomName",
+          defaultFont: "serif",
+          defaultColor: "#252120",
+          defaultAlign: "center",
+        },
+        {
+          key: "couple.bride",
+          kind: "text",
+          sectionId: "welcome",
+          label: "Tên cô dâu (đồng bộ chữ ký cuối)",
+          coreField: "brideName",
+          defaultFont: "serif",
+          defaultColor: "#252120",
+          defaultAlign: "center",
+        },
+        {
+          key: "welcome.copy",
+          kind: "text",
+          sectionId: "welcome",
+          label: "Lời mời (hiện từng ký tự)",
+          coreField: "story",
+          defaultFont: "serif",
+          defaultColor: "#252120",
+          defaultAlign: "center",
+        },
+      ],
+    },
+    {
+      id: "calendar",
+      label: "Lịch & Đếm ngược",
+      editable: false,
+      note: "Ngày cưới, lịch tháng và đồng hồ đếm ngược tự đồng bộ theo sự kiện trong tab Lịch cưới & địa điểm.",
+      slots: [],
+    },
+    {
+      id: "venue",
+      label: "Địa điểm & Lịch trình",
+      editable: true,
+      note: "Tên địa điểm, địa chỉ, nút Chỉ đường và lịch trình lấy theo sự kiện được mời. Ảnh địa điểm để trống mặc định trừ khi gắn ảnh riêng.",
+      slots: [
+        {
+          key: "venue.photo",
+          kind: "image",
+          sectionId: "venue",
+          label: "Ảnh nền địa điểm (tùy chọn)",
+        },
+      ],
+    },
+    {
+      id: "dress",
+      label: "Sắc màu ngày cưới",
+      editable: true,
+      slots: [
+        {
+          key: "dress.copy",
+          kind: "text",
+          sectionId: "dress",
+          label: "Ghi chú trang phục",
+          defaultFont: "serif",
+          defaultColor: "#252120",
+          defaultAlign: "center",
+          defaultText:
+            "Chúng mình sẽ rất vui nếu bạn chọn những sắc màu nhẹ nhàng, hài hòa cùng không gian tiệc.",
+        },
+      ],
+    },
+    {
+      id: "footer",
+      label: "Lời kết & Chữ ký cặp đôi",
+      editable: true,
+      slots: [
+        {
+          key: "footer.copy",
+          kind: "text",
+          sectionId: "footer",
+          label: "Lời cảm ơn cuối thiệp",
+          defaultFont: "serif",
+          defaultColor: "#252120",
+          defaultAlign: "center",
+          defaultText: "Sự hiện diện của bạn là món quà quý giá nhất của chúng mình.",
+        },
+      ],
+    },
+    {
+      id: "music",
+      label: "Nhạc nền thiệp (tùy chọn)",
+      editable: false,
+      note: "Mặc định im lặng. Nếu tải file nhạc có bản quyền (MP3/M4A/OGG/WAV ≤ 1 MB), thiệp chỉ phát 1 lần khoảng 20 giây sau khi xé mở hết giấy (không nút điều khiển).",
+      slots: [],
+    },
+  ],
+};
+
 export function getEditableSchemaForTemplate(
   templateId: string,
   templateVersion: string,
@@ -344,7 +506,25 @@ export function getEditableSchemaForTemplate(
   if (templateId === "noir-editorial" && templateVersion === "14.0") {
     return WB05_V14_EDITABLE_SCHEMA;
   }
+  if (templateId === "champagne-paper" && templateVersion === "18.0") {
+    return CHAMPAGNE_V18_EDITABLE_SCHEMA;
+  }
   return null;
+}
+
+export function parseOptionalMusicFromTheme(
+  theme: Record<string, unknown> | undefined | null,
+): OptionalMusicConfig {
+  const raw = theme?.optionalMusic as Partial<OptionalMusicConfig> | undefined;
+  if (raw && raw.enabled === true && (raw.mediaId || raw.url)) {
+    return {
+      enabled: true,
+      mediaId: raw.mediaId,
+      url: raw.url,
+      durationSeconds: typeof raw.durationSeconds === "number" ? clampNumber(raw.durationSeconds, 5, 25) : 20,
+    };
+  }
+  return { enabled: false };
 }
 
 export function createEmptyVisualOverrides(

@@ -2,10 +2,12 @@ import { Hono } from "hono";
 import type { AppEnv } from "../worker";
 import { assertWeddingMembership, requireAdminAuth } from "../auth/permissions";
 import {
+  MAX_AUDIO_UPLOAD_BYTES,
   MAX_MEDIA_UPLOAD_BYTES,
   createMediaAssetSchema,
   createWeddingEventSchema,
   createWeddingSchema,
+  detectSafeAudioContentType,
   detectSafeImageContentType,
   sanitizePlainText,
   stripImageMetadata,
@@ -284,7 +286,7 @@ export function createAdminWeddingRoutes() {
       ? { ...safeParseJsonObject(existing.theme_json), ...parsed.data.theme }
       : safeParseJsonObject(existing.theme_json);
 
-    if (parsed.data.theme?.visualOverrides) {
+    if (parsed.data.theme?.visualOverrides || parsed.data.theme?.optionalMusic) {
       const mediaCheck = await validateAndCanonicalizeVisualOverridesMedia(
         c.env.DB,
         weddingId,
@@ -695,6 +697,102 @@ export function createAdminWeddingRoutes() {
       .first<MediaAssetRow>();
 
     return c.json({ media: saved, contentType: detectedMime, byteSize: cleanBytes.byteLength }, 201);
+  });
+
+  // Upload optional per-wedding authorized audio clip (MP3/M4A/OGG/WAV, max 1 MB, Free-Tier D1)
+  router.post("/:id/audio/upload", async (c) => {
+    const admin = c.get("adminUser");
+    const weddingId = c.req.param("id");
+    const membership = await assertWeddingMembership(c.env.DB, admin, weddingId, [
+      "owner",
+      "editor",
+    ]);
+    if (!membership) {
+      return c.json({ error: "FORBIDDEN", message: "Access denied" }, 403);
+    }
+    const writableState = await checkWeddingWritableState(c.env.DB, weddingId);
+    if (writableState === "purged" || writableState === "expired") {
+      return c.json(
+        {
+          error: writableState === "purged" ? "WEDDING_PURGED" : "WEDDING_EXPIRED",
+          message: "Purged or expired wedding cannot be modified",
+        },
+        410,
+      );
+    }
+
+    const formData = await c.req.formData().catch(() => null);
+    if (!formData) {
+      return c.json({ error: "VALIDATION_ERROR", message: "Expected multipart/form-data upload" }, 400);
+    }
+    const fileEntry = formData.get("file");
+    if (!(fileEntry instanceof File)) {
+      return c.json({ error: "VALIDATION_ERROR", message: "Missing audio file field" }, 400);
+    }
+
+    const rawBytes = new Uint8Array(await fileEntry.arrayBuffer());
+    if (rawBytes.byteLength === 0 || rawBytes.byteLength > MAX_AUDIO_UPLOAD_BYTES) {
+      return c.json(
+        {
+          error: "VALIDATION_ERROR",
+          message: `Audio size must be between 1 byte and ${Math.round(MAX_AUDIO_UPLOAD_BYTES / 1024)} KB`,
+        },
+        400,
+      );
+    }
+
+    const detectedAudioMime = detectSafeAudioContentType(rawBytes);
+    if (!detectedAudioMime) {
+      return c.json(
+        {
+          error: "VALIDATION_ERROR",
+          message: "Unsupported or invalid audio format. Only MP3, M4A, OGG, and WAV are allowed.",
+        },
+        400,
+      );
+    }
+
+    const mediaId = `aud_${crypto.randomUUID()}`;
+    const objectKey = `audio-${mediaId}`;
+    const origin = new URL(c.req.url).origin;
+    const publicUrl = `${origin}/api/v1/public/media/${encodeURIComponent(weddingId)}/${encodeURIComponent(mediaId)}`;
+    const nowIso = new Date().toISOString();
+    const label = sanitizePlainText(fileEntry.name || "Nhạc nền thiệp").slice(0, 120) || "Nhạc nền thiệp";
+
+    const batchRes = await runAtomicBatch(c.env.DB, [
+      c.env.DB.prepare(
+        `INSERT INTO media_assets (id, wedding_id, object_key, url, width, height, alt, sort_order, visibility)
+         SELECT ?, ?, ?, ?, NULL, NULL, ?, 999, 'public'
+         WHERE EXISTS (
+           SELECT 1 FROM weddings
+           WHERE id = ?
+             AND purged_at IS NULL
+             AND (expires_at IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', expires_at) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+         )`,
+      ).bind(mediaId, weddingId, objectKey, publicUrl, label, weddingId),
+      c.env.DB.prepare(
+        `INSERT INTO wedding_media_blobs (media_id, wedding_id, content_type, byte_size, data, created_at)
+         SELECT ?, ?, ?, ?, ?, ?
+         WHERE EXISTS (
+           SELECT 1 FROM media_assets WHERE id = ? AND wedding_id = ?
+         )`,
+      ).bind(mediaId, weddingId, detectedAudioMime, rawBytes.byteLength, rawBytes, nowIso, mediaId, weddingId),
+    ]);
+
+    if ((batchRes[0]?.meta.changes ?? 0) === 0) {
+      return c.json(
+        { error: "WEDDING_EXPIRED", message: "Wedding expired or purged during audio upload" },
+        410,
+      );
+    }
+
+    const saved = await c.env.DB.prepare(
+      "SELECT * FROM media_assets WHERE id = ? AND wedding_id = ?",
+    )
+      .bind(mediaId, weddingId)
+      .first<MediaAssetRow>();
+
+    return c.json({ media: saved, contentType: detectedAudioMime, byteSize: rawBytes.byteLength }, 201);
   });
 
   // Authenticated admin draft media blob preview (requires valid Bearer session + wedding membership)

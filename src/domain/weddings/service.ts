@@ -60,102 +60,130 @@ export async function validateAndCanonicalizeVisualOverridesMedia(
   theme: Record<string, unknown>,
 ): Promise<{ ok: true; theme: Record<string, unknown> } | { ok: false; message: string }> {
   const vo = theme.visualOverrides as Record<string, unknown> | undefined;
-  if (!vo || typeof vo !== "object" || !vo.imageSlots || typeof vo.imageSlots !== "object") {
+  const optMusic = theme.optionalMusic as Record<string, unknown> | undefined;
+  const hasImageSlots = Boolean(vo && typeof vo === "object" && vo.imageSlots && typeof vo.imageSlots === "object");
+  const hasOptMusic = Boolean(optMusic && typeof optMusic === "object");
+  if (!hasImageSlots && !hasOptMusic) {
     return { ok: true, theme };
   }
 
   const publicMediaRes = await db
     .prepare(
-      `SELECT id, url, alt FROM media_assets
+      `SELECT id, object_key, url, alt FROM media_assets
        WHERE wedding_id = ? AND visibility = 'public'`,
     )
     .bind(weddingId)
-    .all<{ id: string; url: string; alt: string }>();
+    .all<{ id: string; object_key: string; url: string; alt: string }>();
 
-  const byId = new Map(publicMediaRes.results.map((m) => [m.id, m]));
-  const byUrl = new Map(publicMediaRes.results.map((m) => [m.url, m]));
+  const imageMedia = publicMediaRes.results.filter((m) => !m.object_key.startsWith("audio-"));
+  const audioMedia = publicMediaRes.results.filter((m) => m.object_key.startsWith("audio-"));
+  const byId = new Map(imageMedia.map((m) => [m.id, m]));
+  const byUrl = new Map(imageMedia.map((m) => [m.url, m]));
+  const audioById = new Map(audioMedia.map((m) => [m.id, m]));
+  const audioByUrl = new Map(audioMedia.map((m) => [m.url, m]));
 
-  const nextImageSlots: Record<string, Record<string, unknown>> = {};
-  for (const [slotKey, rawSlot] of Object.entries(
-    vo.imageSlots as Record<string, Record<string, unknown>>,
-  )) {
-    if (!rawSlot || typeof rawSlot !== "object") continue;
+  const nextTheme: Record<string, unknown> = { ...theme };
 
-    const mode = rawSlot.mode as "unset" | "selected" | "cleared" | undefined;
-    const rawMediaId = typeof rawSlot.mediaId === "string" ? rawSlot.mediaId.trim() : "";
-    const rawUrl = typeof rawSlot.url === "string" ? rawSlot.url.trim() : "";
+  if (hasImageSlots && vo) {
+    const nextImageSlots: Record<string, Record<string, unknown>> = {};
+    for (const [slotKey, rawSlot] of Object.entries(
+      vo.imageSlots as Record<string, Record<string, unknown>>,
+    )) {
+      if (!rawSlot || typeof rawSlot !== "object") continue;
 
-    // Cleared slot (explicitly hidden by studio staff)
-    if (mode === "cleared" || (mode === undefined && rawSlot.url === "")) {
-      nextImageSlots[slotKey] = { mode: "cleared" };
-      continue;
-    }
+      const mode = rawSlot.mode as "unset" | "selected" | "cleared" | undefined;
+      const rawMediaId = typeof rawSlot.mediaId === "string" ? rawSlot.mediaId.trim() : "";
+      const rawUrl = typeof rawSlot.url === "string" ? rawSlot.url.trim() : "";
 
-    // Crop-only override (keeps effective default image for this slot without replacing URL)
-    if ((mode === "unset" || mode === undefined) && !rawMediaId && !rawUrl) {
-      const cropOnly: Record<string, unknown> = { mode: "unset" };
-      if (typeof rawSlot.posX === "number") cropOnly.posX = rawSlot.posX;
-      if (typeof rawSlot.posY === "number") cropOnly.posY = rawSlot.posY;
-      if (typeof rawSlot.zoom === "number") cropOnly.zoom = rawSlot.zoom;
-      if (typeof rawSlot.rotate === "number") cropOnly.rotate = rawSlot.rotate;
-      nextImageSlots[slotKey] = cropOnly;
-      continue;
-    }
+      if (mode === "cleared" || (mode === undefined && rawSlot.url === "")) {
+        nextImageSlots[slotKey] = { mode: "cleared" };
+        continue;
+      }
 
-    // Selected image MUST belong to THIS wedding's public media_assets!
-    let matched: { id: string; url: string; alt: string } | undefined;
-    if (rawMediaId) {
-      matched = byId.get(rawMediaId);
-      if (!matched) {
+      if ((mode === "unset" || mode === undefined) && !rawMediaId && !rawUrl) {
+        const cropOnly: Record<string, unknown> = { mode: "unset" };
+        if (typeof rawSlot.posX === "number") cropOnly.posX = rawSlot.posX;
+        if (typeof rawSlot.posY === "number") cropOnly.posY = rawSlot.posY;
+        if (typeof rawSlot.zoom === "number") cropOnly.zoom = rawSlot.zoom;
+        if (typeof rawSlot.rotate === "number") cropOnly.rotate = rawSlot.rotate;
+        nextImageSlots[slotKey] = cropOnly;
+        continue;
+      }
+
+      let matched: { id: string; url: string; alt: string } | undefined;
+      if (rawMediaId) {
+        matched = byId.get(rawMediaId);
+        if (!matched) {
+          return {
+            ok: false,
+            message: `Image slot "${slotKey}" references mediaId "${rawMediaId}" that is not a public media asset of this wedding`,
+          };
+        }
+        if (rawUrl && rawUrl !== matched.url) {
+          return {
+            ok: false,
+            message: `Image slot "${slotKey}" url does not match mediaId "${rawMediaId}"`,
+          };
+        }
+      } else if (rawUrl) {
+        matched = byUrl.get(rawUrl);
+        if (!matched) {
+          return {
+            ok: false,
+            message: `Image slot "${slotKey}" URL is not registered as a public media asset of this wedding`,
+          };
+        }
+      } else {
         return {
           ok: false,
-          message: `Image slot "${slotKey}" references mediaId "${rawMediaId}" that is not a public media asset of this wedding`,
+          message: `Image slot "${slotKey}" with mode "selected" requires a valid wedding mediaId or registered url`,
         };
       }
-      if (rawUrl && rawUrl !== matched.url) {
-        return {
-          ok: false,
-          message: `Image slot "${slotKey}" url does not match mediaId "${rawMediaId}"`,
-        };
-      }
-    } else if (rawUrl) {
-      matched = byUrl.get(rawUrl);
-      if (!matched) {
-        return {
-          ok: false,
-          message: `Image slot "${slotKey}" URL is not registered as a public media asset of this wedding`,
-        };
-      }
-    } else {
-      return {
-        ok: false,
-        message: `Image slot "${slotKey}" with mode "selected" requires a valid wedding mediaId or registered url`,
+
+      const canonical: Record<string, unknown> = {
+        mode: "selected",
+        mediaId: matched.id,
+        url: matched.url,
+        alt: sanitizePlainText(typeof rawSlot.alt === "string" && rawSlot.alt.trim() ? rawSlot.alt : matched.alt),
       };
+      if (typeof rawSlot.posX === "number") canonical.posX = rawSlot.posX;
+      if (typeof rawSlot.posY === "number") canonical.posY = rawSlot.posY;
+      if (typeof rawSlot.zoom === "number") canonical.zoom = rawSlot.zoom;
+      if (typeof rawSlot.rotate === "number") canonical.rotate = rawSlot.rotate;
+      nextImageSlots[slotKey] = canonical;
     }
-
-    const canonical: Record<string, unknown> = {
-      mode: "selected",
-      mediaId: matched.id,
-      url: matched.url,
-      alt: sanitizePlainText(typeof rawSlot.alt === "string" && rawSlot.alt.trim() ? rawSlot.alt : matched.alt),
-    };
-    if (typeof rawSlot.posX === "number") canonical.posX = rawSlot.posX;
-    if (typeof rawSlot.posY === "number") canonical.posY = rawSlot.posY;
-    if (typeof rawSlot.zoom === "number") canonical.zoom = rawSlot.zoom;
-    if (typeof rawSlot.rotate === "number") canonical.rotate = rawSlot.rotate;
-    nextImageSlots[slotKey] = canonical;
+    nextTheme.visualOverrides = { ...vo, imageSlots: nextImageSlots };
   }
 
-  return {
-    ok: true,
-    theme: {
-      ...theme,
-      visualOverrides: {
-        ...vo,
-        imageSlots: nextImageSlots,
-      },
-    },
-  };
+  if (hasOptMusic && optMusic) {
+    if (optMusic.enabled !== true) {
+      nextTheme.optionalMusic = { enabled: false };
+    } else {
+      const mId = typeof optMusic.mediaId === "string" ? optMusic.mediaId.trim() : "";
+      const mUrl = typeof optMusic.url === "string" ? optMusic.url.trim() : "";
+      const matchedAudio = (mId ? audioById.get(mId) : undefined) ?? (mUrl ? audioByUrl.get(mUrl) : undefined);
+      if (!matchedAudio) {
+        return {
+          ok: false,
+          message: "optionalMusic must reference an authorized audio file uploaded to this wedding",
+        };
+      }
+      if (mUrl && mUrl !== matchedAudio.url) {
+        return { ok: false, message: "optionalMusic url does not match mediaId" };
+      }
+      nextTheme.optionalMusic = {
+        enabled: true,
+        mediaId: matchedAudio.id,
+        url: matchedAudio.url,
+        durationSeconds:
+          typeof optMusic.durationSeconds === "number"
+            ? Math.min(25, Math.max(5, optMusic.durationSeconds))
+            : 20,
+      };
+    }
+  }
+
+  return { ok: true, theme: nextTheme };
 }
 
 export function buildValidatedWeddingSnapshot(
@@ -220,6 +248,31 @@ export function buildValidatedWeddingSnapshot(
       vo.imageSlots = sanitizedSlots;
     }
   }
+  // Canonicalize/filter optionalMusic strictly against THIS wedding's public audio-* assets
+  if (theme.optionalMusic && typeof theme.optionalMusic === "object") {
+    const om = theme.optionalMusic as Record<string, unknown>;
+    const publicAudio = media.filter((m) => m.visibility === "public" && m.object_key.startsWith("audio-"));
+    const audioById = new Map(publicAudio.map((m) => [m.id, m]));
+    const audioByUrl = new Map(publicAudio.map((m) => [m.url, m]));
+    if (om.enabled === true) {
+      const mId = typeof om.mediaId === "string" ? om.mediaId : "";
+      const mUrl = typeof om.url === "string" ? om.url : "";
+      const matched = (mId ? audioById.get(mId) : undefined) ?? (mUrl ? audioByUrl.get(mUrl) : undefined);
+      if (matched) {
+        theme.optionalMusic = {
+          enabled: true,
+          mediaId: matched.id,
+          url: matched.url,
+          durationSeconds:
+            typeof om.durationSeconds === "number" ? Math.min(25, Math.max(5, om.durationSeconds)) : 20,
+        };
+      } else {
+        theme.optionalMusic = { enabled: false };
+      }
+    } else {
+      theme.optionalMusic = { enabled: false };
+    }
+  }
   const draft = safeParseJsonObject(wedding.draft_content_json);
 
   const couple: PublishedWeddingContent["couple"] = {
@@ -260,7 +313,7 @@ export function buildValidatedWeddingSnapshot(
       return dto;
     }),
     images: media
-      .filter((m) => m.visibility === "public")
+      .filter((m) => m.visibility === "public" && !m.object_key.startsWith("audio-"))
       .map((m) => {
         const img: PublishedWeddingContent["images"][number] = {
           url: m.url,

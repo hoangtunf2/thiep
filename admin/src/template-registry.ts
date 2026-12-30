@@ -46,6 +46,26 @@ export const REGISTERED_TEMPLATES: readonly RegisteredTemplateEntry[] = [
     sourceCommit: "bc033b7f2a994cdc905132057827e8f700ccefe8",
   },
   {
+    id: "champagne-paper",
+    version: "18.0",
+    code: "CP-18",
+    name: "Champagne Paper (V18)",
+    description:
+      "Thiệp giấy kem Champagne sang trọng với cơ chế xé giấy một chiều, chữ hero theo tiến độ, lời mời hiện từng ký tự, hai tay alpha chạm ngón, lịch/đếm ngược theo sự kiện và nhạc nền tùy chọn phát một lần 20 giây.",
+    canonicalPreviewUrl: `${TEMPLATES_PREVIEW_ORIGIN}/templates/champagne-paper/18.0/`,
+    allowedAliases: [
+      "cp-18",
+      "cp18",
+      "v18",
+      "champagne-paper",
+      "champagne-paper@18.0",
+      "champagne-paper/18.0",
+      "champagne-v18",
+    ],
+    hasGuestRenderer: true,
+    capabilities: { rsvp: false, wishes: false },
+  },
+  {
     id: "ivory",
     version: "1",
     code: "PRESET-IVORY",

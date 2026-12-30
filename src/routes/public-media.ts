@@ -15,6 +15,7 @@ function isMediaInPublishedSnapshot(snapshotJson: string, mediaId: string): bool
         visualOverrides?: {
           imageSlots?: Record<string, { mode?: string; mediaId?: string; url?: string }>;
         };
+        optionalMusic?: { enabled?: boolean; mediaId?: string; url?: string };
       };
     };
     const encodedId = encodeURIComponent(mediaId);
@@ -37,6 +38,10 @@ function isMediaInPublishedSnapshot(snapshotJson: string, mediaId: string): bool
           return true;
         }
       }
+    }
+    const optMusic = snap.theme?.optionalMusic;
+    if (optMusic && optMusic.enabled === true && matchesIdOrUrl(optMusic.mediaId, optMusic.url)) {
+      return true;
     }
     return false;
   } catch {

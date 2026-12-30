@@ -16,6 +16,7 @@ const TEMPLATE_CSP = [
   "script-src 'self'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' https: data:",
+  "media-src 'self' https://wedding-core-preview.wedding-core.workers.dev http://127.0.0.1:8787 http://localhost:8787",
   "font-src 'self' data:",
   "connect-src 'self' https://wedding-core-preview.wedding-core.workers.dev http://127.0.0.1:8787 http://localhost:8787",
   "object-src 'none'",
@@ -73,7 +74,9 @@ export default {
     const isDynamicJs =
       pathname.endsWith("/guest-bootstrap.js") ||
       pathname.endsWith("/renderer-registry.js") ||
-      pathname.endsWith("/wb05-live-resolver.js");
+      pathname.endsWith("/wb05-live-resolver.js") ||
+      pathname.endsWith("/champagne-live-resolver.js") ||
+      pathname.endsWith("/motion.js");
     return applySecurityHeaders(assetRes, ct.includes("text/html") || isDynamicJs);
   },
 };

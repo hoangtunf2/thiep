@@ -26,6 +26,7 @@ import {
   vnDatetimeLocalToIso,
 } from "../src/format";
 import {
+  CHAMPAGNE_V18_EDITABLE_SCHEMA,
   EditorUndoStack,
   WB05_V14_EDITABLE_SCHEMA,
   computeCoverScaleForRotation,
@@ -1456,5 +1457,87 @@ describe("Wedding Admin V1 — Round 1 Review Regressions (P0 & P1)", () => {
     // Raw top-left (red: 0,0) -> upright top-right (70, 0); raw bottom-right (blue: 120,70) -> upright bottom-left (0, 120)
     expect(mapPt(0, 0)).toEqual({ x: 70, y: 0 });
     expect(mapPt(120, 70)).toEqual({ x: 0, y: 120 });
+  });
+
+  it("Champagne Paper V18: registered in catalog/editor/renderer-registry, demo-free guest.html, and strict image isolation", () => {
+    // 1. Catalog & alias/URL validation (keeps WB-05 V14 intact and blocks unknown versions)
+    const byAlias = resolveRegisteredTemplateInput("champagne-paper@18.0");
+    expect(byAlias.ok).toBe(true);
+    if (byAlias.ok) {
+      expect(byAlias.entry.id).toBe("champagne-paper");
+      expect(byAlias.entry.version).toBe("18.0");
+      expect(byAlias.entry.hasGuestRenderer).toBe(true);
+    }
+    expect(resolveRegisteredTemplateInput("CP-18").ok).toBe(true);
+    expect(
+      resolveRegisteredTemplateInput(`${TEMPLATES_PREVIEW_ORIGIN}/templates/champagne-paper/18.0/`).ok,
+    ).toBe(true);
+    expect(resolveRegisteredTemplateInput("champagne-paper@19.0").ok).toBe(false);
+    expect(hasGuestRendererForTemplate("champagne-paper", "18.0")).toBe(true);
+    expect(hasGuestRendererForTemplate("champagne-paper", "19.0")).toBe(false);
+    expect(hasGuestRendererForTemplate("noir-editorial", "14.0")).toBe(true);
+
+    // 2. Editable schema registered cleanly
+    expect(getEditableSchemaForTemplate("champagne-paper", "18.0")).toBe(
+      CHAMPAGNE_V18_EDITABLE_SCHEMA,
+    );
+
+    // 3. Renderer registry dispatches both WB-05@14.0 and Champagne@18.0 strictly
+    const regCode = fs.readFileSync(
+      path.resolve(process.cwd(), "../templates/public/renderer-registry.js"),
+      "utf8",
+    );
+    const regSandbox: Record<string, unknown> = {};
+    regSandbox.globalThis = regSandbox;
+    vm.runInNewContext(regCode, regSandbox);
+    const regApi = regSandbox.WeddingTemplateRendererRegistry as {
+      resolveRendererForSnapshot: (id: string, v: string) => { id: string; version: string; hydratorFn: string } | null;
+    };
+    expect(regApi.resolveRendererForSnapshot("champagne-paper", "18.0")?.hydratorFn).toBe(
+      "hydrateChampagneV18Invitation",
+    );
+    expect(regApi.resolveRendererForSnapshot("noir-editorial", "14.0")?.hydratorFn).toBe(
+      "hydrateWb05Invitation",
+    );
+    expect(regApi.resolveRendererForSnapshot("champagne-paper", "19.0")).toBeNull();
+
+    // 4. guest.html has ZERO demo couple/venue photos and ZERO demo couple/guest names
+    const guestHtml = fs.readFileSync(
+      path.resolve(process.cwd(), "../templates/public/templates/champagne-paper/18.0/guest.html"),
+      "utf8",
+    );
+    expect(guestHtml).not.toContain("couple-720.webp");
+    expect(guestHtml).not.toContain("venue-720.webp");
+    expect(guestHtml).not.toContain("Minh Khang");
+    expect(guestHtml).not.toContain("An Nhi");
+    expect(guestHtml).not.toContain("Bạn Gia Hân");
+    // Decorative independent alpha hand layers MUST be preserved
+    expect(guestHtml).toContain("hands-groom-alpha.webp");
+    expect(guestHtml).toContain("hands-bride-alpha.webp");
+
+    // 5. champagne-live-resolver.js strict image isolation (0 foreign URLs, 0 guessed venue photos)
+    const resolverCode = fs.readFileSync(
+      path.resolve(process.cwd(), "../templates/public/templates/champagne-paper/18.0/champagne-live-resolver.js"),
+      "utf8",
+    );
+    const resSandbox: Record<string, unknown> = { URL };
+    resSandbox.globalThis = resSandbox;
+    vm.runInNewContext(resolverCode, resSandbox);
+    const planFn = resSandbox.planChampagneV18Images as (
+      imgs: Array<{ url: string; alt?: string }>,
+      slots?: Record<string, { mode?: string; url?: string }>,
+    ) => {
+      heroPhoto: { url: string } | null;
+      venuePhoto: { url: string } | null;
+    };
+    const p0 = planFn([]);
+    expect(p0.heroPhoto).toBeNull();
+    expect(p0.venuePhoto).toBeNull();
+    const p1 = planFn([{ url: "https://cdn.example.invalid/a.webp", alt: "Ảnh A" }], {
+      "hero.photo": { mode: "selected", url: "https://evil.example.invalid/foreign.webp" },
+    });
+    // Foreign URL rejected -> falls back to wedding's own image[0], venue stays null
+    expect(p1.heroPhoto?.url).toBe("https://cdn.example.invalid/a.webp");
+    expect(p1.venuePhoto).toBeNull();
   });
 });

@@ -52,6 +52,19 @@
     const htmlText = await htmlRes.text();
     const doc = new DOMParser().parseFromString(htmlText, "text/html");
 
+    // Load external template stylesheets (if any) before mounting DOM
+    const stylesheets = Array.isArray(renderer.stylesheets) ? renderer.stylesheets : [];
+    for (const href of stylesheets) {
+      await new Promise((resolve) => {
+        const link = document.createElement("link");
+        link.rel = "stylesheet";
+        link.href = href;
+        link.onload = () => resolve();
+        link.onerror = () => resolve();
+        document.head.appendChild(link);
+      });
+    }
+
     // Rewrite template-relative ./assets/ URLs to absolute paths instead of injecting <base href>
     // so internal anchors (#names) and inline SVG <use href="#photo-icon"> stay on /i/<token>!
     const assetPrefix = `${renderer.baseHref}assets/`;
@@ -63,31 +76,59 @@
       document.head.appendChild(cloned);
     });
 
-    // Mount template SVG defs + <main class="sheet"> into #template-mount
     const mount = document.getElementById("template-mount");
     if (!mount) return;
     mount.innerHTML = "";
-    const svgDefs = doc.body.querySelector("svg[aria-hidden='true']");
-    if (svgDefs) mount.appendChild(document.importNode(svgDefs, true));
-    const sheet = doc.body.querySelector("main.sheet");
-    if (!sheet) {
-      showState("Không thể hiển thị thiệp", "Cấu trúc mẫu thiệp không hợp lệ.", false);
-      return;
+
+    const rewriteRelativeAssets = (root) => {
+      root.querySelectorAll("img[src^='./assets/']").forEach((imgEl) => {
+        const rawSrc = imgEl.getAttribute("src");
+        if (rawSrc) imgEl.setAttribute("src", rawSrc.replace("./assets/", assetPrefix));
+      });
+      root.querySelectorAll("img[srcset]").forEach((imgEl) => {
+        const rawSet = imgEl.getAttribute("srcset");
+        if (rawSet && rawSet.includes("./assets/")) {
+          imgEl.setAttribute("srcset", rawSet.replaceAll("./assets/", assetPrefix));
+        }
+      });
+    };
+
+    if (renderer.mountMode === "champagne-v18") {
+      const inv = doc.body.querySelector("main#invitation");
+      const cover = doc.body.querySelector("section#cover");
+      const audio = doc.body.querySelector("audio#wedding-music");
+      if (!inv || !cover) {
+        showState("Không thể hiển thị thiệp", "Cấu trúc mẫu Champagne V18 không hợp lệ.", false);
+        return;
+      }
+      inv.dataset.assetPrefix = assetPrefix;
+      rewriteRelativeAssets(inv);
+      rewriteRelativeAssets(cover);
+      mount.appendChild(document.importNode(inv, true));
+      mount.appendChild(document.importNode(cover, true));
+      if (audio) mount.appendChild(document.importNode(audio, true));
+    } else {
+      const svgDefs = doc.body.querySelector("svg[aria-hidden='true']");
+      if (svgDefs) mount.appendChild(document.importNode(svgDefs, true));
+      const sheet = doc.body.querySelector("main.sheet");
+      if (!sheet) {
+        showState("Không thể hiển thị thiệp", "Cấu trúc mẫu thiệp không hợp lệ.", false);
+        return;
+      }
+      rewriteRelativeAssets(sheet);
+      mount.appendChild(document.importNode(sheet, true));
     }
-    sheet.querySelectorAll("img[src^='./assets/']").forEach((imgEl) => {
-      const rawSrc = imgEl.getAttribute("src");
-      if (rawSrc) imgEl.setAttribute("src", rawSrc.replace("./assets/", assetPrefix));
-    });
-    mount.appendChild(document.importNode(sheet, true));
 
     // Load template-specific hydrator, hydrate with already-resolved DTO (no duplicate /resolve call),
-    // then load template choreography scripts (motion-v13.js + album-carousel-v7.js).
+    // then load template choreography scripts (each template uses its own isolated JS!).
     await loadScript(renderer.resolverScript);
-    if (typeof window.hydrateWb05Invitation !== "function") {
+    const hydratorName = renderer.hydratorFn || "hydrateWb05Invitation";
+    const hydrator = window[hydratorName];
+    if (typeof hydrator !== "function") {
       showState("Không thể hiển thị thiệp", "Bộ nạp dữ liệu mẫu không khả dụng.", false);
       return;
     }
-    window.hydrateWb05Invitation(dto, rawToken, CORE_API_ORIGIN);
+    hydrator(dto, rawToken, CORE_API_ORIGIN);
 
     for (const scriptSrc of renderer.scripts) {
       await loadScript(scriptSrc);

@@ -8,6 +8,7 @@ import {
   type EditorFontChoice,
   type EffectiveImageSlotResult,
   type ImageSlotKey,
+  type OptionalMusicConfig,
   type TextSlotKey,
   type VisualOverridesPayload,
 } from "./editor-schema";
@@ -24,6 +25,7 @@ export interface EditorRenderContext {
     templateId: string;
     templateVersion: string;
     visualOverrides: VisualOverridesPayload;
+    optionalMusic: OptionalMusicConfig;
   };
   selectedSectionId: string;
   selectedSlotKey: TextSlotKey | ImageSlotKey | null;
@@ -35,6 +37,7 @@ export interface EditorRenderContext {
   busy: boolean;
   addingMedia: boolean;
   uploadingFile: boolean;
+  uploadingAudio: boolean;
   uploadPreviewUrl: string | null;
   mediaBlobUrlMap: ReadonlyMap<string, string>;
   hasMediaPreviewError: boolean;
@@ -43,6 +46,7 @@ export interface EditorRenderContext {
 const FONT_CSS_MAP: Record<EditorFontChoice, string> = {
   condensed: '"Arial Narrow", "Segoe UI", system-ui, sans-serif',
   serif: 'Georgia, "Times New Roman", serif',
+  script: '"Brush Script MT", "Segoe Script", Georgia, cursive',
   sans: '"Segoe UI", system-ui, -apple-system, sans-serif',
 };
 
@@ -139,16 +143,23 @@ export function renderVisualEditorTab(ctx: EditorRenderContext): string {
   const activeSlot = findSlotDef(draft.templateId, draft.templateVersion, selectedSlotKey);
   const activeSection = schema.sections.find((s) => s.id === selectedSectionId) ?? schema.sections[0]!;
   const vo = draft.visualOverrides;
-  const publicMedia = detail.media.filter((m) => m.visibility === "public");
+  const publicMedia = detail.media.filter(
+    (m) => m.visibility === "public" && !m.object_key.startsWith("audio-"),
+  );
   const effectiveSlots = resolveEffectiveImageSlots(publicMedia, vo.imageSlots);
+  const isChampagneV18 = draft.templateId === "champagne-paper" && draft.templateVersion === "18.0";
 
   const groomUpper = (draft.groomName || "CHÚ RỂ").trim().toUpperCase();
   const brideUpper = (draft.brideName || "CÔ DÂU").trim().toUpperCase();
+  const groomDisplay = (draft.groomName || "Chú rể").trim();
+  const brideDisplay = (draft.brideName || "Cô dâu").trim();
   const pairUpper = `${groomUpper} & ${brideUpper}`;
   const firstEvent = detail.events[0] ?? null;
 
   const namesHeadlineText =
     vo.textSlots["names.headline"]?.customText ?? "KÍNH MỜI BẠN!";
+  const heroCopyText =
+    vo.textSlots["hero.copy"]?.customText ?? "Từ hôm nay,\nmình cùng nhau\nđi hết tháng năm.";
   const storyText =
     draft.story.trim() ||
     "Chúng mình trân trọng kính mời bạn đến dự lễ cưới và cùng sẻ chia khoảnh khắc trọng đại.";
@@ -239,116 +250,217 @@ export function renderVisualEditorTab(ctx: EditorRenderContext): string {
 
         <div class="ed-phone-viewport">
           <div class="ed-phone-frame ed-w-${previewWidth}" id="editor-phone-frame">
-            <div class="ed-wb-marquee">${esc(pairUpper)} · ${esc(pairUpper)}</div>
+            ${
+              isChampagneV18
+                ? `
+                  <!-- Champagne Paper V18 Preview -->
+                  <div class="ed-wb-marquee">CHAMPAGNE PAPER V18 · ${esc(groomDisplay)} &amp; ${esc(brideDisplay)}</div>
 
-            <!-- Hero Block -->
-            <div class="ed-wb-hero" data-ed-block="hero">
-              <div class="ed-wb-save"><span>SAVE</span><span>THE</span><span>DATE</span></div>
-              <div class="ed-wb-portrait-stack">
-                <div
-                  class="ed-wb-name-top editor-clickable ${selectedSlotKey === "hero.groom" ? "is-selected" : ""}"
-                  data-editor-slot="hero.groom"
-                  data-ed-text-slot="hero.groom"
-                  tabindex="0"
-                  role="button"
-                >${esc(groomUpper)}</div>
-                ${renderPhotoPreviewBox("hero", "Ảnh chính cặp đôi", selectedSlotKey === "hero", effectiveSlots.hero, ctx.mediaBlobUrlMap, ctx.hasMediaPreviewError)}
-                <div
-                  class="ed-wb-name-bottom editor-clickable ${selectedSlotKey === "hero.bride" ? "is-selected" : ""}"
-                  data-editor-slot="hero.bride"
-                  data-ed-text-slot="hero.bride"
-                  tabindex="0"
-                  role="button"
-                >${esc(brideUpper)}</div>
-              </div>
-              <div class="ed-wb-date-footer">
-                <span>${firstEvent ? esc(formatVnDatetime(firstEvent.local_datetime)) : "Chưa có lịch sự kiện"}</span>
-                <span>↓</span>
-              </div>
-            </div>
+                  <div class="ed-wb-hero" data-ed-block="hero">
+                    <div class="ed-wb-save"><span>LỄ</span><span>THÀNH</span><span>HÔN</span></div>
+                    ${renderPhotoPreviewBox("hero.photo", "Ảnh cưới chính", selectedSlotKey === "hero.photo", effectiveSlots["hero.photo"], ctx.mediaBlobUrlMap, ctx.hasMediaPreviewError)}
+                    <p
+                      class="ed-wb-body editor-clickable ${selectedSlotKey === "hero.copy" ? "is-selected" : ""}"
+                      data-editor-slot="hero.copy"
+                      data-ed-text-slot="hero.copy"
+                      tabindex="0"
+                      role="button"
+                      style="white-space:pre-line;margin-top:10px;font-style:italic"
+                    >${esc(heroCopyText)}</p>
+                    <div class="ed-wb-date-footer">
+                      <span>${firstEvent ? esc(formatVnDatetime(firstEvent.local_datetime)) : "Chưa có lịch sự kiện"}</span>
+                      <span>${draft.optionalMusic.enabled ? "♪ 20s" : "Im lặng"}</span>
+                    </div>
+                  </div>
 
-            <!-- Names Oval Block -->
-            <div class="ed-wb-oval" data-ed-block="names">
-              <div
-                class="ed-wb-oval-headline editor-clickable ${selectedSlotKey === "names.headline" ? "is-selected" : ""}"
-                data-editor-slot="names.headline"
-                data-ed-text-slot="names.headline"
-                tabindex="0"
-                role="button"
-              >${esc(namesHeadlineText)}</div>
-              <p
-                class="ed-wb-oval-story editor-clickable ${selectedSlotKey === "names.story" ? "is-selected" : ""}"
-                data-editor-slot="names.story"
-                data-ed-text-slot="names.story"
-                tabindex="0"
-                role="button"
-              >${esc(storyText)}</p>
-              <div class="ed-wb-oval-couple">${esc(groomUpper)} <i>&amp;</i> ${esc(brideUpper)}</div>
-            </div>
+                  <div class="ed-wb-section" data-ed-block="welcome">
+                    <div class="ed-wb-heading">LỄ THÀNH HÔN</div>
+                    <div class="ed-wb-portrait-stack">
+                      <div
+                        class="ed-wb-name-top editor-clickable ${selectedSlotKey === "couple.groom" ? "is-selected" : ""}"
+                        data-editor-slot="couple.groom"
+                        data-ed-text-slot="couple.groom"
+                        tabindex="0"
+                        role="button"
+                      >${esc(groomDisplay)}</div>
+                      <div class="muted">&amp;</div>
+                      <div
+                        class="ed-wb-name-bottom editor-clickable ${selectedSlotKey === "couple.bride" ? "is-selected" : ""}"
+                        data-editor-slot="couple.bride"
+                        data-ed-text-slot="couple.bride"
+                        tabindex="0"
+                        role="button"
+                      >${esc(brideDisplay)}</div>
+                    </div>
+                    <p
+                      class="ed-wb-body editor-clickable ${selectedSlotKey === "welcome.copy" ? "is-selected" : ""}"
+                      data-editor-slot="welcome.copy"
+                      data-ed-text-slot="welcome.copy"
+                      tabindex="0"
+                      role="button"
+                      style="margin-top:10px"
+                    >${esc(storyText)}</p>
+                  </div>
 
-            <!-- Venue / Events Read-only Block -->
-            <div class="ed-wb-section" data-ed-block="venue">
-              <div class="ed-wb-heading">ĐỊA ĐIỂM (${detail.events.length} SỰ KIỆN)</div>
-              ${
-                detail.events.length === 0
-                  ? `<div class="muted">Chưa có sự kiện. Thêm trong tab Lịch cưới &amp; địa điểm.</div>`
-                  : detail.events
-                      .map(
-                        (ev) => `
-                          <div class="ed-wb-event-row">
-                            <strong>${esc(ev.title)} — ${esc(ev.venue)}</strong>
-                            <div>${esc(ev.address)} · ${esc(formatVnDatetime(ev.local_datetime))}</div>
-                          </div>
-                        `,
-                      )
-                      .join("")
-              }
-            </div>
+                  <div class="ed-wb-section" data-ed-block="venue">
+                    <div class="ed-wb-heading">ĐỊA ĐIỂM &amp; LỊCH TRÌNH (${detail.events.length} SỰ KIỆN)</div>
+                    ${renderPhotoPreviewBox("venue.photo", "Ảnh nền địa điểm (tùy chọn)", selectedSlotKey === "venue.photo", effectiveSlots["venue.photo"], ctx.mediaBlobUrlMap, ctx.hasMediaPreviewError)}
+                    ${
+                      detail.events.length === 0
+                        ? `<div class="muted" style="margin-top:8px">Chưa có sự kiện. Thêm trong tab Lịch cưới &amp; địa điểm.</div>`
+                        : detail.events
+                            .map(
+                              (ev) => `
+                                <div class="ed-wb-event-row">
+                                  <strong>${esc(ev.title)} — ${esc(ev.venue)}</strong>
+                                  <div>${esc(ev.address)} · ${esc(formatVnDatetime(ev.local_datetime))}</div>
+                                </div>
+                              `,
+                            )
+                            .join("")
+                    }
+                  </div>
 
-            <!-- Arch Photo Block -->
-            <div class="ed-wb-section" data-ed-block="arch">
-              <div class="ed-wb-heading">ẢNH VÒM (ARCH)</div>
-              ${renderPhotoPreviewBox("arch", "Ảnh vòm cặp đôi", selectedSlotKey === "arch", effectiveSlots.arch, ctx.mediaBlobUrlMap, ctx.hasMediaPreviewError)}
-            </div>
+                  <div class="ed-wb-section" data-ed-block="dress">
+                    <div class="ed-wb-heading">SẮC MÀU NGÀY CƯỚI</div>
+                    <p
+                      class="ed-wb-body editor-clickable ${selectedSlotKey === "dress.copy" ? "is-selected" : ""}"
+                      data-editor-slot="dress.copy"
+                      data-ed-text-slot="dress.copy"
+                      tabindex="0"
+                      role="button"
+                    >${esc(dressCopyText)}</p>
+                    <div class="ed-wb-swatches">
+                      <span class="ed-sw-sand"></span>
+                      <span class="ed-sw-brown"></span>
+                      <span class="ed-sw-ink"></span>
+                    </div>
+                  </div>
 
-            <!-- Dress Code Block -->
-            <div class="ed-wb-section" data-ed-block="dress">
-              <div class="ed-wb-heading">DRESS CODE</div>
-              <p
-                class="ed-wb-body editor-clickable ${selectedSlotKey === "dress.copy" ? "is-selected" : ""}"
-                data-editor-slot="dress.copy"
-                data-ed-text-slot="dress.copy"
-                tabindex="0"
-                role="button"
-              >${esc(dressCopyText)}</p>
-              <div class="ed-wb-swatches">
-                <span class="ed-sw-ink"></span>
-                <span class="ed-sw-brown"></span>
-                <span class="ed-sw-sand"></span>
-              </div>
-            </div>
+                  <div class="ed-wb-footer" data-ed-block="footer">
+                    <p
+                      class="ed-wb-body editor-clickable ${selectedSlotKey === "footer.copy" ? "is-selected" : ""}"
+                      data-editor-slot="footer.copy"
+                      data-ed-text-slot="footer.copy"
+                      tabindex="0"
+                      role="button"
+                    >${esc(footerCopyText)}</p>
+                    <strong data-ed-champagne-sign>${esc(groomDisplay)} &amp; ${esc(brideDisplay)}</strong>
+                  </div>
+                `
+                : `
+                  <div class="ed-wb-marquee">${esc(pairUpper)} · ${esc(pairUpper)}</div>
 
-            <!-- Album 4 Slots -->
-            <div class="ed-wb-section" data-ed-block="album">
-              <div class="ed-wb-heading">ALBUM CƯỚI (4 KHUNG)</div>
-              <div class="ed-wb-album-grid">
-                ${(["gallery-1", "gallery-2", "gallery-3", "gallery-4"] as ImageSlotKey[])
-                  .map((k, idx) => renderPhotoPreviewBox(k, `Ảnh album ${idx + 1}`, selectedSlotKey === k, effectiveSlots[k], ctx.mediaBlobUrlMap, ctx.hasMediaPreviewError))
-                  .join("")}
-              </div>
-            </div>
+                  <!-- Hero Block -->
+                  <div class="ed-wb-hero" data-ed-block="hero">
+                    <div class="ed-wb-save"><span>SAVE</span><span>THE</span><span>DATE</span></div>
+                    <div class="ed-wb-portrait-stack">
+                      <div
+                        class="ed-wb-name-top editor-clickable ${selectedSlotKey === "hero.groom" ? "is-selected" : ""}"
+                        data-editor-slot="hero.groom"
+                        data-ed-text-slot="hero.groom"
+                        tabindex="0"
+                        role="button"
+                      >${esc(groomUpper)}</div>
+                      ${renderPhotoPreviewBox("hero", "Ảnh chính cặp đôi", selectedSlotKey === "hero", effectiveSlots.hero, ctx.mediaBlobUrlMap, ctx.hasMediaPreviewError)}
+                      <div
+                        class="ed-wb-name-bottom editor-clickable ${selectedSlotKey === "hero.bride" ? "is-selected" : ""}"
+                        data-editor-slot="hero.bride"
+                        data-ed-text-slot="hero.bride"
+                        tabindex="0"
+                        role="button"
+                      >${esc(brideUpper)}</div>
+                    </div>
+                    <div class="ed-wb-date-footer">
+                      <span>${firstEvent ? esc(formatVnDatetime(firstEvent.local_datetime)) : "Chưa có lịch sự kiện"}</span>
+                      <span>↓</span>
+                    </div>
+                  </div>
 
-            <!-- Footer -->
-            <div class="ed-wb-footer" data-ed-block="footer">
-              <strong>${esc(pairUpper)}</strong>
-              <p
-                class="ed-wb-body editor-clickable ${selectedSlotKey === "footer.copy" ? "is-selected" : ""}"
-                data-editor-slot="footer.copy"
-                data-ed-text-slot="footer.copy"
-                tabindex="0"
-                role="button"
-              >${esc(footerCopyText)}</p>
-            </div>
+                  <!-- Names Oval Block -->
+                  <div class="ed-wb-oval" data-ed-block="names">
+                    <div
+                      class="ed-wb-oval-headline editor-clickable ${selectedSlotKey === "names.headline" ? "is-selected" : ""}"
+                      data-editor-slot="names.headline"
+                      data-ed-text-slot="names.headline"
+                      tabindex="0"
+                      role="button"
+                    >${esc(namesHeadlineText)}</div>
+                    <p
+                      class="ed-wb-oval-story editor-clickable ${selectedSlotKey === "names.story" ? "is-selected" : ""}"
+                      data-editor-slot="names.story"
+                      data-ed-text-slot="names.story"
+                      tabindex="0"
+                      role="button"
+                    >${esc(storyText)}</p>
+                    <div class="ed-wb-oval-couple">${esc(groomUpper)} <i>&amp;</i> ${esc(brideUpper)}</div>
+                  </div>
+
+                  <!-- Venue / Events Read-only Block -->
+                  <div class="ed-wb-section" data-ed-block="venue">
+                    <div class="ed-wb-heading">ĐỊA ĐIỂM (${detail.events.length} SỰ KIỆN)</div>
+                    ${
+                      detail.events.length === 0
+                        ? `<div class="muted">Chưa có sự kiện. Thêm trong tab Lịch cưới &amp; địa điểm.</div>`
+                        : detail.events
+                            .map(
+                              (ev) => `
+                                <div class="ed-wb-event-row">
+                                  <strong>${esc(ev.title)} — ${esc(ev.venue)}</strong>
+                                  <div>${esc(ev.address)} · ${esc(formatVnDatetime(ev.local_datetime))}</div>
+                                </div>
+                              `,
+                            )
+                            .join("")
+                    }
+                  </div>
+
+                  <!-- Arch Photo Block -->
+                  <div class="ed-wb-section" data-ed-block="arch">
+                    <div class="ed-wb-heading">ẢNH VÒM (ARCH)</div>
+                    ${renderPhotoPreviewBox("arch", "Ảnh vòm cặp đôi", selectedSlotKey === "arch", effectiveSlots.arch, ctx.mediaBlobUrlMap, ctx.hasMediaPreviewError)}
+                  </div>
+
+                  <!-- Dress Code Block -->
+                  <div class="ed-wb-section" data-ed-block="dress">
+                    <div class="ed-wb-heading">DRESS CODE</div>
+                    <p
+                      class="ed-wb-body editor-clickable ${selectedSlotKey === "dress.copy" ? "is-selected" : ""}"
+                      data-editor-slot="dress.copy"
+                      data-ed-text-slot="dress.copy"
+                      tabindex="0"
+                      role="button"
+                    >${esc(dressCopyText)}</p>
+                    <div class="ed-wb-swatches">
+                      <span class="ed-sw-ink"></span>
+                      <span class="ed-sw-brown"></span>
+                      <span class="ed-sw-sand"></span>
+                    </div>
+                  </div>
+
+                  <!-- Album 4 Slots -->
+                  <div class="ed-wb-section" data-ed-block="album">
+                    <div class="ed-wb-heading">ALBUM CƯỚI (4 KHUNG)</div>
+                    <div class="ed-wb-album-grid">
+                      ${(["gallery-1", "gallery-2", "gallery-3", "gallery-4"] as ImageSlotKey[])
+                        .map((k, idx) => renderPhotoPreviewBox(k, `Ảnh album ${idx + 1}`, selectedSlotKey === k, effectiveSlots[k], ctx.mediaBlobUrlMap, ctx.hasMediaPreviewError))
+                        .join("")}
+                    </div>
+                  </div>
+
+                  <!-- Footer -->
+                  <div class="ed-wb-footer" data-ed-block="footer">
+                    <strong>${esc(pairUpper)}</strong>
+                    <p
+                      class="ed-wb-body editor-clickable ${selectedSlotKey === "footer.copy" ? "is-selected" : ""}"
+                      data-editor-slot="footer.copy"
+                      data-ed-text-slot="footer.copy"
+                      tabindex="0"
+                      role="button"
+                    >${esc(footerCopyText)}</p>
+                  </div>
+                `
+            }
           </div>
         </div>
       </section>
@@ -364,9 +476,22 @@ export function renderVisualEditorTab(ctx: EditorRenderContext): string {
                 <div style="margin-top:6px">${esc(activeSection.note ?? "Hãy chọn một vùng chữ hoặc khung ảnh ở bên trái hoặc bấm trực tiếp trên khung xem trước điện thoại.")}</div>
               </div>
               ${
-                activeSection.id === "calendar" || activeSection.id === "venue"
-                  ? `<button type="button" class="btn btn-navy w-full" id="btn-editor-goto-schedule">${icons.calendar()} <span>Mở tab Lịch cưới &amp; địa điểm</span></button>`
-                  : ""
+                activeSection.id === "music"
+                  ? `
+                    <div class="ed-status-pill">${draft.optionalMusic.enabled ? "Đã bật nhạc nền riêng (phát 1 lần 20 giây sau khi xé mở hết)" : "Mặc định im lặng (không có bản ghi âm đi kèm)"}</div>
+                    <label class="btn btn-navy w-full file-label-btn ${dis || ctx.uploadingAudio ? "is-disabled" : ""}" style="margin-bottom:10px">
+                      ${icons.upload()} <span>${ctx.uploadingAudio ? "Đang tải file nhạc..." : "Tải nhạc có bản quyền (MP3/M4A/OGG/WAV · ≤ 1 MB)"}</span>
+                      <input id="ed-upload-audio" class="sr-file-input" type="file" accept="audio/mpeg,audio/mp4,audio/ogg,audio/wav,.mp3,.m4a,.ogg,.wav" ${dis || ctx.uploadingAudio ? "disabled" : ""} />
+                    </label>
+                    ${
+                      draft.optionalMusic.enabled
+                        ? `<button type="button" class="btn w-full" id="btn-editor-disable-music" ${dis}>Tắt nhạc (về mặc định im lặng)</button>`
+                        : ""
+                    }
+                  `
+                  : activeSection.id === "calendar" || activeSection.id === "venue"
+                    ? `<button type="button" class="btn btn-navy w-full" id="btn-editor-goto-schedule">${icons.calendar()} <span>Mở tab Lịch cưới &amp; địa điểm</span></button>`
+                    : ""
               }
             `
             : activeSlot.kind === "text"
@@ -406,7 +531,7 @@ function renderTextInspector(
     <div class="field">
       <label for="ed-text-value">${esc(slotDef.label)}</label>
       ${
-        slotDef.coreField === "story" || key === "dress.copy" || key === "footer.copy"
+        slotDef.coreField === "story" || key === "hero.copy" || key === "dress.copy" || key === "footer.copy"
           ? `<textarea id="ed-text-value" class="textarea" rows="3" maxlength="400" ${dis}>${esc(textVal)}</textarea>`
           : `<input id="ed-text-value" class="input" type="text" maxlength="120" value="${esc(textVal)}" ${dis} />`
       }
@@ -481,7 +606,9 @@ function renderImageInspector(
   const posY = effectiveSlot.posY;
   const zoom = effectiveSlot.zoom;
   const rotate = effectiveSlot.rotate;
-  const publicMedia = detail.media.filter((m) => m.visibility === "public");
+  const publicMedia = detail.media.filter(
+    (m) => m.visibility === "public" && !m.object_key.startsWith("audio-"),
+  );
 
   const statusText =
     effectiveSlot.status === "default"

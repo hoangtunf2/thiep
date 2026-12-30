@@ -1,0 +1,79 @@
+{
+  "templateId": "champagne-paper",
+  "templateVersion": "18.0",
+  "schemaVersion": 1,
+  "description": "Champagne Paper V18 approved visual baseline; standalone demo; not registered in Wedding Admin",
+  "slots": [
+    {
+      "key": "guest.name",
+      "kind": "text",
+      "source": "guest.displayName",
+      "editable": false
+    },
+    {
+      "key": "hero.photo",
+      "kind": "image",
+      "role": "portrait",
+      "fit": "cover"
+    },
+    {
+      "key": "hero.copy",
+      "kind": "text"
+    },
+    {
+      "key": "couple.groom",
+      "kind": "text",
+      "source": "wedding.couple.groom"
+    },
+    {
+      "key": "couple.bride",
+      "kind": "text",
+      "source": "wedding.couple.bride"
+    },
+    {
+      "key": "welcome.copy",
+      "kind": "text",
+      "source": "wedding.story"
+    },
+    {
+      "key": "venue.photo",
+      "kind": "image",
+      "role": "decorative-only",
+      "note": "Use explicit event scope before any real venue photo."
+    },
+    {
+      "key": "venue.name",
+      "kind": "text",
+      "source": "event.venue"
+    },
+    {
+      "key": "venue.address",
+      "kind": "text",
+      "source": "event.address"
+    },
+    {
+      "key": "dress.copy",
+      "kind": "text"
+    },
+    {
+      "key": "hands.photo",
+      "kind": "image",
+      "role": "decorative"
+    },
+    {
+      "key": "footer.copy",
+      "kind": "text"
+    }
+  ],
+  "notes": "Illustrative AI-generated photos only; not customer images. The original choreography is motion.js. Mark demo and keep all published data separate.",
+  "optionalMusic": {
+    "enabled": false,
+    "source": null,
+    "playback": "once-after-full-tear",
+    "durationSeconds": 20,
+    "silentLeadSeconds": 1.4,
+    "userControl": false,
+    "adminUploadNotIntegrated": true,
+    "note": "Optional wedding-specific authorized audio. Set src on #wedding-music before interaction; no default recording is distributed."
+  }
+}
