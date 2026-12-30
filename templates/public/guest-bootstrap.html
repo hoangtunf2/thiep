@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <meta name="robots" content="noindex,nofollow" />
+  <meta name="referrer" content="no-referrer" />
+  <title>Thiệp Mời Cưới</title>
+  <style id="bootstrap-curtain-style">
+    html, body { margin: 0; padding: 0; background: #252120; color: #f8f5ea; }
+    .live-state-curtain { position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; padding: 24px; background: #252120; color: #f8f5ea; text-align: center; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    .live-state-curtain[hidden] { display: none !important; }
+    .live-state-box { max-width: 390px; width: 100%; border: 1px solid rgba(217, 204, 174, 0.28); padding: 32px 24px; box-sizing: border-box; }
+    .live-state-box h1 { margin: 0 0 10px; font-size: 22px; line-height: 1.25; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: #f8f5ea; }
+    .live-state-box p { margin: 0; font-size: 15px; line-height: 1.55; color: #d9ccae; }
+    .live-retry-btn { margin-top: 18px; min-height: 44px; padding: 0 22px; border: 1px solid #d9ccae; background: #f8f5ea; color: #252120; font-size: 14px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div id="live-state-curtain" class="live-state-curtain is-loading" role="status" aria-live="polite">
+    <div class="live-state-box">
+      <h1 id="live-state-title">Đang mở thiệp mời</h1>
+      <p id="live-state-message">Vui lòng chờ trong giây lát...</p>
+      <button type="button" id="live-retry-btn" class="live-retry-btn" hidden>Thử lại</button>
+    </div>
+  </div>
+  <div id="template-mount"></div>
+  <noscript><p style="padding:24px;background:#fff;color:#161616">JavaScript đang bị tắt. Bật JavaScript trong trình duyệt để xem thiệp mời.</p></noscript>
+  <script src="/renderer-registry.js" defer></script>
+  <script src="/guest-bootstrap.js" defer></script>
+</body>
+</html>

@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import { ApiError, adminApi, sessionStore, setApiBaseUrl } from "../src/api";
 import {
@@ -27,6 +30,7 @@ import {
   TEMPLATES_PREVIEW_ORIGIN,
   resolvePublishedTemplateSnapshot,
   resolveRegisteredTemplateInput,
+  validateTemplateLinkAction,
 } from "../src/template-registry";
 import type { WeddingListItem } from "../src/types";
 
@@ -819,6 +823,156 @@ describe("Wedding Admin V1 — Round 1 Review Regressions (P0 & P1)", () => {
     const pinnedV15 = resolvePublishedTemplateSnapshot("noir-editorial", "15.0", catalogWithV15);
     expect(pinnedV14?.version).toBe("14.0");
     expect(pinnedV15?.version).toBe("15.0");
+
+    fetchSpy.mockRestore();
+  });
+
+  it("T0 R1 P0: guest renderer registry dispatches strictly by (id, version), blocks ivory/1 and noir-editorial/15.0, and pins V14 after V15 is added", () => {
+    const registryPath = path.resolve(process.cwd(), "../templates/public/renderer-registry.js");
+    const code = fs.readFileSync(registryPath, "utf8");
+    const sandbox: Record<string, unknown> = {};
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(code, sandbox);
+
+    const api = sandbox.WeddingTemplateRendererRegistry as {
+      DEFAULT_RENDERERS: Record<string, { id: string; version: string; guestHtmlPath: string }>;
+      resolveRendererForSnapshot: (
+        id: string,
+        ver: string,
+        reg?: Record<string, { id: string; version: string; guestHtmlPath: string }>,
+      ) => { id: string; version: string; guestHtmlPath: string } | null;
+    };
+
+    // Unsupported template & unregistered version MUST return null (NEVER fall back to V14!)
+    expect(api.resolveRendererForSnapshot("ivory", "1")).toBeNull();
+    expect(api.resolveRendererForSnapshot("noir-editorial", "15.0")).toBeNull();
+    expect(api.resolveRendererForSnapshot("", "14.0")).toBeNull();
+
+    // Exact match returns V14 renderer
+    const v14 = api.resolveRendererForSnapshot("noir-editorial", "14.0");
+    expect(v14?.id).toBe("noir-editorial");
+    expect(v14?.version).toBe("14.0");
+    expect(v14?.guestHtmlPath).toBe("/templates/noir-editorial/14.0/guest.html");
+
+    // Adding V15 renderer to registry MUST NOT change V14 link resolution
+    const withV15 = {
+      ...api.DEFAULT_RENDERERS,
+      "noir-editorial@15.0": {
+        id: "noir-editorial",
+        version: "15.0",
+        guestHtmlPath: "/templates/noir-editorial/15.0/guest.html",
+      },
+    };
+    expect(api.resolveRendererForSnapshot("noir-editorial", "14.0", withV15)?.version).toBe("14.0");
+    expect(api.resolveRendererForSnapshot("noir-editorial", "15.0", withV15)?.version).toBe("15.0");
+  });
+
+  it("T0 R1 P1: guest.html has ZERO demo couple/venue/dress photos; 0 and 1 wedding images never leak demo photos at arch/dress/venue", () => {
+    const guestHtmlPath = path.resolve(
+      process.cwd(),
+      "../templates/public/templates/noir-editorial/14.0/guest.html",
+    );
+    const guestHtml = fs.readFileSync(guestHtmlPath, "utf8");
+
+    // Demo couple/venue/dress/suit photos MUST exist ONLY in static index.html, NEVER in guest.html!
+    expect(guestHtml).not.toContain("couple-main-reconstructed");
+    expect(guestHtml).not.toContain("couple-arch-reconstructed");
+    expect(guestHtml).not.toContain("couple-close-main");
+    expect(guestHtml).not.toContain("couple-close-arch");
+    expect(guestHtml).not.toContain("dress-detail-reconstructed");
+    expect(guestHtml).not.toContain("suit-detail-reconstructed");
+    expect(guestHtml).not.toContain("venue-reconstructed");
+
+    const resolverPath = path.resolve(
+      process.cwd(),
+      "../templates/public/templates/noir-editorial/14.0/wb05-live-resolver.js",
+    );
+    const resolverCode = fs.readFileSync(resolverPath, "utf8");
+    const sandbox: Record<string, unknown> = { URL };
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(resolverCode, sandbox);
+
+    const planFn = sandbox.planWb05WeddingImages as (
+      images: Array<{ url: string; alt?: string }>,
+    ) => {
+      heroImage: { url: string; alt: string } | null;
+      archImage: { url: string; alt: string } | null;
+      albumImages: Array<{ url: string; alt: string }>;
+      venueImage: null;
+      dressImages: never[];
+    };
+
+    // 0 images -> neutral placeholder hero, hidden arch/album, no venue/dress guessing
+    const p0 = planFn([]);
+    expect(p0.heroImage).toBeNull();
+    expect(p0.archImage).toBeNull();
+    expect(p0.albumImages).toEqual([]);
+    expect(p0.venueImage).toBeNull();
+    expect(p0.dressImages).toEqual([]);
+
+    // 1 image -> hero uses img[0], arch & album stay hidden (NEVER demo photo at arch!)
+    const p1 = planFn([{ url: "https://cdn.example.invalid/couple-1.webp", alt: "Ảnh 1" }]);
+    expect(p1.heroImage?.url).toBe("https://cdn.example.invalid/couple-1.webp");
+    expect(p1.archImage).toBeNull();
+    expect(p1.albumImages).toEqual([]);
+    expect(p1.venueImage).toBeNull();
+    expect(p1.dressImages).toEqual([]);
+
+    // 3 images -> hero=img[0], arch=img[1], album=all 3, venue & dress remain unguessed
+    const p3 = planFn([
+      { url: "https://cdn.example.invalid/1.webp" },
+      { url: "https://cdn.example.invalid/2.webp" },
+      { url: "https://cdn.example.invalid/3.webp" },
+    ]);
+    expect(p3.heroImage?.url).toBe("https://cdn.example.invalid/1.webp");
+    expect(p3.archImage?.url).toBe("https://cdn.example.invalid/2.webp");
+    expect(p3.albumImages.map((x) => x.url)).toEqual([
+      "https://cdn.example.invalid/1.webp",
+      "https://cdn.example.invalid/2.webp",
+      "https://cdn.example.invalid/3.webp",
+    ]);
+    expect(p3.venueImage).toBeNull();
+    expect(p3.dressImages).toEqual([]);
+  });
+
+  it("T0 R1 P1: editing URL input to invalid URL after WB-05 recognition blocks immediate Create/Attach; valid alias attaches to exact wedding", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    // Step 1: Recognized WB-05 initially
+    const initial = resolveRegisteredTemplateInput("WB-05");
+    expect(initial.ok).toBe(true);
+
+    // Step 2: User edits URL input to invalid external URL without clicking Recognize, then immediately clicks Create/Attach
+    const afterInvalidEdit = validateTemplateLinkAction("https://evil.example/hijack");
+    expect(afterInvalidEdit.ok).toBe(false);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Step 3: User changes input to valid registered alias -> resolves & attaches to exact target wedding
+    const validAlias = validateTemplateLinkAction("noir-editorial@14.0");
+    expect(validAlias.ok).toBe(true);
+    if (validAlias.ok) {
+      setApiBaseUrl("https://wedding-core-preview.wedding-core.workers.dev");
+      const gen = sessionStore.setSession("attach-tok", "2027-01-01T00:00:00Z");
+      fetchSpy.mockResolvedValueOnce(
+        new Response(JSON.stringify({ wedding: { id: "wed_target_99" } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      await adminApi.patchWedding(
+        "wed_target_99",
+        { templateId: validAlias.entry.id, templateVersion: validAlias.entry.version },
+        { expectedSessionGen: gen },
+      );
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const [calledUrl, calledInit] = fetchSpy.mock.calls[0]!;
+      expect(String(calledUrl)).toContain("/api/v1/admin/weddings/wed_target_99");
+      expect(JSON.parse(String(calledInit?.body))).toEqual({
+        templateId: "noir-editorial",
+        templateVersion: "14.0",
+      });
+      sessionStore.clear();
+    }
 
     fetchSpy.mockRestore();
   });

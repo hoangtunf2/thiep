@@ -1,5 +1,4 @@
-(() => {
-  const CORE_API_ORIGIN = "https://wedding-core-preview.wedding-core.workers.dev";
+((globalScope) => {
   const ALLOWED_MAPS_HOSTS = new Set([
     "maps.google.com",
     "www.google.com",
@@ -16,17 +15,6 @@
     "Thứ Sáu",
     "Thứ Bảy",
   ];
-
-  function extractTokenFromPath(pathname) {
-    const m = /^\/i\/([^/?#]+)/.exec(pathname || "");
-    if (!m) return null;
-    try {
-      const decoded = decodeURIComponent(m[1]).trim();
-      return decoded.length >= 8 ? decoded : null;
-    } catch {
-      return null;
-    }
-  }
 
   function isSafeHttpsUrl(raw) {
     if (!raw || typeof raw !== "string") return false;
@@ -63,7 +51,6 @@
   function parseVnDateParts(isoStr) {
     if (!isoStr || typeof isoStr !== "string") return null;
     const pad = (n) => String(n).padStart(2, "0");
-    // Handle Core API local wall-clock format `YYYY-MM-DDTHH:mm(:ss)` directly without browser-tz shift
     const localMatch = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::\d{2})?$/.exec(isoStr.trim());
     if (localMatch) {
       const year = Number(localMatch[1]);
@@ -100,6 +87,33 @@
     };
   }
 
+  /**
+   * Pure image slot planner for live WB-05 guest invitations (Dot T0 R1 P1 fix).
+   * - Accepts ONLY valid https:// wedding-wide images from `dto.wedding.images`.
+   * - NEVER falls back to demo couple/dress/venue/album photos.
+   * - 0 images -> hero uses neutral placeholder; arch & album hidden.
+   * - 1 image -> hero uses images[0]; arch & album hidden (never shows demo at arch).
+   * - 2+ images -> hero uses images[0], arch uses images[1], album uses all valid images.
+   * - NEVER guesses venue or dress images from `wedding.images[]`.
+   */
+  function planWb05WeddingImages(images) {
+    const safeUrls = (Array.isArray(images) ? images : [])
+      .map((img) =>
+        img && typeof img.url === "string" && isSafeHttpsUrl(img.url)
+          ? { url: img.url, alt: String(img.alt || "Ảnh cặp đôi") }
+          : null,
+      )
+      .filter(Boolean);
+
+    return {
+      heroImage: safeUrls[0] || null,
+      archImage: safeUrls.length >= 2 ? safeUrls[1] : null,
+      albumImages: safeUrls.length >= 2 ? safeUrls : [],
+      venueImage: null,
+      dressImages: [],
+    };
+  }
+
   function renderCalendarGrid(container, year, month, highlightDay) {
     if (!container) return;
     while (container.firstChild) container.removeChild(container.firstChild);
@@ -113,7 +127,6 @@
     }
 
     const firstDayUtc = new Date(Date.UTC(year, month - 1, 1));
-    // Convert Sunday=0..Saturday=6 into Monday=0..Sunday=6
     const leadingBlanks = (firstDayUtc.getUTCDay() + 6) % 7;
     const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
 
@@ -135,64 +148,66 @@
     }
   }
 
-  function showErrorState(title, message, allowRetry) {
-    const curtain = document.getElementById("live-state-curtain");
-    const sheet = document.querySelector("main.sheet");
-    if (sheet) sheet.hidden = true;
-    if (!curtain) return;
-    curtain.hidden = false;
-    curtain.classList.remove("is-loading");
-    curtain.classList.add("is-error");
-    const tEl = document.getElementById("live-state-title");
-    const mEl = document.getElementById("live-state-message");
-    const retryBtn = document.getElementById("live-retry-btn");
-    if (tEl) tEl.textContent = title;
-    if (mEl) mEl.textContent = message;
-    if (retryBtn) {
-      retryBtn.hidden = !allowRetry;
+  function applyWeddingWideImages(images) {
+    const plan = planWb05WeddingImages(images);
+
+    // 1. Hero slot: real wedding-wide image[0] OR keep neutral editorial placeholder (0 demo photos)
+    const heroSlot = document.querySelector('[data-photo-slot="hero"]');
+    if (heroSlot && plan.heroImage) {
+      while (heroSlot.firstChild) heroSlot.removeChild(heroSlot.firstChild);
+      const img = document.createElement("img");
+      img.src = plan.heroImage.url;
+      img.alt = plan.heroImage.alt;
+      img.loading = "eager";
+      img.decoding = "async";
+      heroSlot.appendChild(img);
+    }
+
+    // 2. Arch section: ONLY show when a real 2nd wedding-wide image exists; otherwise stay hidden
+    const archSection = document.getElementById("arch-section");
+    const archSlot = document.querySelector('[data-photo-slot="arch"]');
+    if (archSection && archSlot) {
+      while (archSlot.firstChild) archSlot.removeChild(archSlot.firstChild);
+      if (plan.archImage) {
+        const img = document.createElement("img");
+        img.src = plan.archImage.url;
+        img.alt = plan.archImage.alt;
+        img.loading = "lazy";
+        img.decoding = "async";
+        archSlot.appendChild(img);
+        archSection.hidden = false;
+      } else {
+        archSection.hidden = true;
+      }
+    }
+
+    // 3. Album section: ONLY show when >= 2 real wedding-wide images exist; populate before album-carousel-v7.js runs
+    const albumSection = document.getElementById("album-section");
+    const albumTrack = document.getElementById("album-track");
+    if (albumSection && albumTrack) {
+      while (albumTrack.firstChild) albumTrack.removeChild(albumTrack.firstChild);
+      if (plan.albumImages.length >= 2) {
+        plan.albumImages.forEach((item, idx) => {
+          const slide = document.createElement("div");
+          slide.className = "photo";
+          slide.dataset.photoSlot = `album-${idx + 1}`;
+          slide.style.setProperty("--stagger", `${(0.16 + idx * 0.16).toFixed(2)}s`);
+          const img = document.createElement("img");
+          img.src = item.url;
+          img.alt = item.alt;
+          img.loading = "lazy";
+          img.decoding = "async";
+          slide.appendChild(img);
+          albumTrack.appendChild(slide);
+        });
+        albumSection.hidden = false;
+      } else {
+        albumSection.hidden = true;
+      }
     }
   }
 
-  function applyWeddingWideImages(images) {
-    // Strictly wedding-wide images ONLY — NEVER guess a venue photo from images[] index or alt!
-    const safeUrls = (Array.isArray(images) ? images : [])
-      .map((img) => (img && typeof img.url === "string" && isSafeHttpsUrl(img.url) ? { url: img.url, alt: String(img.alt || "") } : null))
-      .filter(Boolean);
-
-    // Venue photo slot MUST remain omitted/decorative in V1 (no per-venue image mapping in Core API yet)
-    document.querySelectorAll('[data-photo-slot="venue"]').forEach((el) => {
-      el.hidden = true;
-    });
-
-    if (safeUrls.length === 0) return;
-
-    const assignSlot = (slotName, imgObj) => {
-      const slot = document.querySelector(`[data-photo-slot="${slotName}"] img`);
-      if (!slot || !imgObj) return;
-      slot.removeAttribute("srcset");
-      slot.removeAttribute("sizes");
-      slot.src = imgObj.url;
-      if (imgObj.alt) slot.alt = imgObj.alt;
-    };
-
-    assignSlot("hero", safeUrls[0]);
-    if (safeUrls[1]) assignSlot("arch", safeUrls[1]);
-    if (safeUrls[2]) assignSlot("dress-1", safeUrls[2]);
-    if (safeUrls[3]) assignSlot("dress-2", safeUrls[3]);
-
-    // Populate album slides with wedding-wide images cleanly
-    const albumImgs = document.querySelectorAll('#album-track .photo[data-photo-slot^="album-"] img');
-    albumImgs.forEach((imgEl, idx) => {
-      const pick = safeUrls[idx % safeUrls.length];
-      if (!pick) return;
-      imgEl.removeAttribute("srcset");
-      imgEl.removeAttribute("sizes");
-      imgEl.src = pick.url;
-      if (pick.alt) imgEl.alt = pick.alt;
-    });
-  }
-
-  function hydrateInvitation(dto, rawToken) {
+  function hydrateWb05Invitation(dto, rawToken, coreApiOrigin) {
     const w = dto.wedding;
     const g = dto.guest;
     const events = Array.isArray(w.events) ? w.events : [];
@@ -203,17 +218,15 @@
     const brideUpper = String(w.couple?.bride || "").trim().toUpperCase();
     const pairUpper = `${groomUpper} & ${brideUpper}`;
 
-    // Pin exact snapshot template metadata onto root sheet
     const sheet = document.querySelector("main.sheet");
     if (sheet) {
-      sheet.dataset.template = w.template?.id || "noir-editorial";
-      sheet.dataset.version = w.template?.version || "14.0";
+      sheet.dataset.template = "noir-editorial";
+      sheet.dataset.version = "14.0";
       sheet.hidden = false;
     }
 
     document.title = `${w.couple?.groom || ""} & ${w.couple?.bride || ""} — Thiệp Mời`;
 
-    // 1. Cover greeting (personalized guest salutation + name + primary date)
     const coverSal = document.getElementById("cover-salutation");
     const guestNameEl = document.getElementById("guest-name");
     const coverDateEl = document.getElementById("cover-date");
@@ -225,7 +238,6 @@
         : "";
     }
 
-    // 2. Hero marquee & half-letter overlapping couple names
     const marqueeBtn = document.getElementById("name-marquee");
     if (marqueeBtn) {
       marqueeBtn.setAttribute(
@@ -248,7 +260,6 @@
       if (heroShortDate) heroShortDate.textContent = `${primaryDate.dd} / ${primaryDate.mm} / ${primaryDate.yy}`;
     }
 
-    // 3. Names oval section
     const namesHeadline = document.getElementById("names-headline");
     const namesStory = document.getElementById("names-story");
     const ovalGroom = document.getElementById("oval-groom");
@@ -263,7 +274,6 @@
     if (ovalGroom) ovalGroom.textContent = groomUpper;
     if (ovalBride) ovalBride.textContent = brideUpper;
 
-    // 4. Real dynamic Vietnamese month calendar for primary authorized event
     if (primaryDate) {
       const calMonth = document.getElementById("cal-month-num");
       const calDay = document.getElementById("cal-day-num");
@@ -282,7 +292,6 @@
       }
     }
 
-    // 5. Venue section — strictly ONLY authorized events in dto.wedding.events, NO guessed venue photos!
     const venueList = document.getElementById("venue-events-list");
     if (venueList) {
       while (venueList.firstChild) venueList.removeChild(venueList.firstChild);
@@ -316,7 +325,6 @@
       });
     }
 
-    // 6. Timeline section — strictly ONLY authorized events
     const timelineList = document.getElementById("timeline-events-list");
     if (timelineList && events.length > 0) {
       while (timelineList.firstChild) timelineList.removeChild(timelineList.firstChild);
@@ -345,10 +353,8 @@
       });
     }
 
-    // 7. Wedding-wide images (no venue photo guessing)
     applyWeddingWideImages(w.images);
 
-    // 8. Footer
     const footerCouple = document.getElementById("footer-couple-name");
     const footerDate = document.getElementById("footer-date");
     if (footerCouple) footerCouple.textContent = pairUpper;
@@ -357,87 +363,19 @@
       footerDate.setAttribute("datetime", `${primaryDate.year}-${primaryDate.mm}-${primaryDate.dd}`);
     }
 
-    // 9. Explicit user-triggered /open tracking ONLY when guest clicks "MỞ THIỆP"
     let openRecorded = false;
     const openBtn = document.getElementById("open-button");
     openBtn?.addEventListener("click", () => {
       if (openRecorded) return;
       openRecorded = true;
-      void fetch(`${CORE_API_ORIGIN}/api/v1/public/invitation/open`, {
+      void fetch(`${coreApiOrigin}/api/v1/public/invitation/open`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ token: rawToken }),
       }).catch(() => {});
     });
-
-    // Hide loading curtain cleanly
-    const curtain = document.getElementById("live-state-curtain");
-    if (curtain) curtain.hidden = true;
   }
 
-  async function boot() {
-    const token = extractTokenFromPath(window.location.pathname);
-    if (!token) {
-      showErrorState(
-        "Đường dẫn thiệp không hợp lệ",
-        "Vui lòng kiểm tra lại liên kết thiệp mời riêng do gia đình hoặc studio gửi.",
-        false,
-      );
-      return;
-    }
-
-    try {
-      const res = await fetch(`${CORE_API_ORIGIN}/api/v1/public/invitation/resolve`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token }),
-      });
-
-      if (res.status === 404 || res.status === 410) {
-        showErrorState(
-          "Thiệp mời không còn khả dụng",
-          "Đường dẫn thiệp này đã hết hạn sử dụng, bị thu hồi hoặc không tồn tại.",
-          false,
-        );
-        return;
-      }
-
-      if (!res.ok) {
-        showErrorState(
-          "Không thể mở thiệp lúc này",
-          "Hệ thống đang tạm bận. Vui lòng thử tải lại sau ít phút.",
-          true,
-        );
-        return;
-      }
-
-      const dto = await res.json();
-      if (!dto || !dto.wedding || !dto.guest) {
-        showErrorState(
-          "Thiệp mời không còn khả dụng",
-          "Dữ liệu thiệp không hợp lệ hoặc đã ngừng phát hành.",
-          false,
-        );
-        return;
-      }
-
-      hydrateInvitation(dto, token);
-    } catch {
-      showErrorState(
-        "Lỗi kết nối mạng",
-        "Không thể kết nối tới máy chủ thiệp mời. Vui lòng kiểm tra kết nối và thử lại.",
-        true,
-      );
-    }
-  }
-
-  document.getElementById("live-retry-btn")?.addEventListener("click", () => {
-    window.location.reload();
-  });
-
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", () => void boot());
-  } else {
-    void boot();
-  }
-})();
+  globalScope.hydrateWb05Invitation = hydrateWb05Invitation;
+  globalScope.planWb05WeddingImages = planWb05WeddingImages;
+})(typeof globalThis !== "undefined" ? globalThis : window);

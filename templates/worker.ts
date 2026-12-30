@@ -47,9 +47,10 @@ export default {
     const pathname = url.pathname;
 
     // Live guest invitation route: /i/<opaque-token> (never log token)
+    // Serves neutral bootstrap shell which dispatches strictly by resolved (template.id, template.version).
     if (pathname.startsWith("/i/")) {
       const guestReq = new Request(
-        new URL("/templates/noir-editorial/14.0/guest.html", url.origin).toString(),
+        new URL("/guest-bootstrap.html", url.origin).toString(),
         { method: "GET" },
       );
       const res = await env.ASSETS.fetch(guestReq);

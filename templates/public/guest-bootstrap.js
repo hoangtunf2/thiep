@@ -1,0 +1,178 @@
+(() => {
+  const CORE_API_ORIGIN = "https://wedding-core-preview.wedding-core.workers.dev";
+
+  function extractTokenFromPath(pathname) {
+    const m = /^\/i\/([^/?#]+)/.exec(pathname || "");
+    if (!m) return null;
+    try {
+      const decoded = decodeURIComponent(m[1]).trim();
+      return decoded.length >= 8 ? decoded : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function showState(title, message, allowRetry) {
+    const curtain = document.getElementById("live-state-curtain");
+    const mount = document.getElementById("template-mount");
+    if (mount) mount.innerHTML = "";
+    if (!curtain) return;
+    curtain.hidden = false;
+    curtain.classList.remove("is-loading");
+    curtain.classList.add("is-error");
+    const tEl = document.getElementById("live-state-title");
+    const mEl = document.getElementById("live-state-message");
+    const retryBtn = document.getElementById("live-retry-btn");
+    if (tEl) tEl.textContent = title;
+    if (mEl) mEl.textContent = message;
+    if (retryBtn) retryBtn.hidden = !allowRetry;
+  }
+
+  function loadScript(src) {
+    return new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = src;
+      s.async = false;
+      s.onload = () => resolve();
+      s.onerror = () => reject(new Error(`Failed to load script: ${src}`));
+      document.body.appendChild(s);
+    });
+  }
+
+  async function mountRenderer(renderer, dto, rawToken) {
+    const htmlRes = await fetch(renderer.guestHtmlPath, { cache: "no-store" });
+    if (!htmlRes.ok) {
+      showState(
+        "Không thể tải giao diện thiệp",
+        "Hệ thống tạm thời không tải được mẫu thiệp. Vui lòng thử lại sau.",
+        true,
+      );
+      return;
+    }
+    const htmlText = await htmlRes.text();
+    const doc = new DOMParser().parseFromString(htmlText, "text/html");
+
+    // Set <base> so template-relative CSS assets (e.g. ./assets/wb05-reference/user-floral-alpha-mask.png) resolve cleanly
+    let baseEl = document.querySelector("base");
+    if (!baseEl) {
+      baseEl = document.createElement("base");
+      document.head.prepend(baseEl);
+    }
+    baseEl.setAttribute("href", renderer.baseHref);
+
+    // Adopt template styles & embedded OFL fonts
+    doc.head.querySelectorAll("style").forEach((styleNode) => {
+      document.head.appendChild(document.importNode(styleNode, true));
+    });
+
+    // Mount template SVG defs + <main class="sheet"> into #template-mount
+    const mount = document.getElementById("template-mount");
+    if (!mount) return;
+    mount.innerHTML = "";
+    const svgDefs = doc.body.querySelector("svg[aria-hidden='true']");
+    if (svgDefs) mount.appendChild(document.importNode(svgDefs, true));
+    const sheet = doc.body.querySelector("main.sheet");
+    if (!sheet) {
+      showState("Không thể hiển thị thiệp", "Cấu trúc mẫu thiệp không hợp lệ.", false);
+      return;
+    }
+    mount.appendChild(document.importNode(sheet, true));
+
+    // Load template-specific hydrator, hydrate with already-resolved DTO (no duplicate /resolve call),
+    // then load template choreography scripts (motion-v13.js + album-carousel-v7.js).
+    await loadScript(renderer.resolverScript);
+    if (typeof window.hydrateWb05Invitation !== "function") {
+      showState("Không thể hiển thị thiệp", "Bộ nạp dữ liệu mẫu không khả dụng.", false);
+      return;
+    }
+    window.hydrateWb05Invitation(dto, rawToken, CORE_API_ORIGIN);
+
+    for (const scriptSrc of renderer.scripts) {
+      await loadScript(scriptSrc);
+    }
+
+    const curtain = document.getElementById("live-state-curtain");
+    if (curtain) curtain.hidden = true;
+  }
+
+  async function boot() {
+    const token = extractTokenFromPath(window.location.pathname);
+    if (!token) {
+      showState(
+        "Đường dẫn thiệp không hợp lệ",
+        "Vui lòng kiểm tra lại liên kết thiệp mời riêng do gia đình hoặc studio gửi.",
+        false,
+      );
+      return;
+    }
+
+    try {
+      const res = await fetch(`${CORE_API_ORIGIN}/api/v1/public/invitation/resolve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token }),
+      });
+
+      if (res.status === 404 || res.status === 410) {
+        showState(
+          "Thiệp mời không còn khả dụng",
+          "Đường dẫn thiệp này đã hết hạn sử dụng, bị thu hồi hoặc không tồn tại.",
+          false,
+        );
+        return;
+      }
+
+      if (!res.ok) {
+        showState(
+          "Không thể mở thiệp lúc này",
+          "Hệ thống đang tạm bận. Vui lòng thử tải lại sau ít phút.",
+          true,
+        );
+        return;
+      }
+
+      const dto = await res.json();
+      if (!dto || !dto.wedding || !dto.guest) {
+        showState(
+          "Thiệp mời không còn khả dụng",
+          "Dữ liệu thiệp không hợp lệ hoặc đã ngừng phát hành.",
+          false,
+        );
+        return;
+      }
+
+      const tplId = dto.wedding.template?.id;
+      const tplVersion = dto.wedding.template?.version;
+      const registryApi = window.WeddingTemplateRendererRegistry;
+      const renderer = registryApi?.resolveRendererForSnapshot(tplId, tplVersion) ?? null;
+
+      // Strict fail-closed: NEVER fall back to WB-05 V14 for unsupported templates or unknown versions!
+      if (!renderer) {
+        showState(
+          "Mẫu thiệp chưa được hỗ trợ",
+          "Phiên bản mẫu thiệp của đường dẫn này chưa có trình hiển thị tương ứng. Vui lòng liên hệ studio.",
+          false,
+        );
+        return;
+      }
+
+      await mountRenderer(renderer, dto, token);
+    } catch {
+      showState(
+        "Lỗi kết nối mạng",
+        "Không thể kết nối tới máy chủ thiệp mời. Vui lòng kiểm tra kết nối và thử lại.",
+        true,
+      );
+    }
+  }
+
+  document.getElementById("live-retry-btn")?.addEventListener("click", () => {
+    window.location.reload();
+  });
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => void boot());
+  } else {
+    void boot();
+  }
+})();

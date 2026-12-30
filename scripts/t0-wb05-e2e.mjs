@@ -261,7 +261,7 @@ async function main() {
       document.getElementById("login-password").value = ${JSON.stringify(cfg.PREVIEW_ADMIN_B_PASSWORD)};
       document.getElementById("login-form").requestSubmit();
     })()`);
-    await cdp.waitFor(`Boolean(document.getElementById("btn-nav-templates"))`, 20000);
+    await cdp.waitFor(`Boolean(document.getElementById("btn-nav-templates")) && document.querySelectorAll("[data-open-wedding]").length >= 1`, 20000);
     await cdp.eval(`document.getElementById("btn-nav-templates").click()`);
     await cdp.waitFor(`Boolean(document.getElementById("template-link-form"))`, 10000);
 
@@ -278,7 +278,19 @@ async function main() {
     await cdp.eval(`document.getElementById("btn-fill-wb05-url").click()`);
     await cdp.waitFor(`Boolean(document.getElementById("btn-create-with-tpl")) && document.body.innerText.includes("noir-editorial")`, 5000);
     await cdp.screenshot("01-admin-template-link-desktop.png");
-    console.log("[PASS] Admin 'Liên kết mẫu thiệp': rejected arbitrary URL & verified WB-05 V14");
+
+    // T0 R1 P1: editing URL input to invalid URL after WB-05 recognition MUST immediately disable Create & Attach buttons!
+    await cdp.eval(`(() => {
+      const inp = document.getElementById("tpl-link-input");
+      inp.value = "https://evil.example/tampered";
+      inp.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    const staleDisabled = await cdp.eval(`({
+      createDisabled: document.getElementById("btn-create-with-tpl")?.disabled === true,
+      attachDisabled: document.getElementById("btn-attach-tpl-wedding")?.disabled === true,
+    })`);
+    assert(staleDisabled.createDisabled && staleDisabled.attachDisabled, `Buttons must disable immediately when URL input is edited: ${JSON.stringify(staleDisabled)}`);
+    console.log("[PASS] Admin 'Liên kết mẫu thiệp': rejected arbitrary URL, verified WB-05 V14, and disabled Create/Attach immediately on URL edit");
 
     // B. Guest 1 live WB-05 invitation on Mobile 360px, 390px, 430px
     await cdp.setViewport(390, 844, true);
@@ -315,6 +327,11 @@ async function main() {
       const venueMaps = Array.from(document.querySelectorAll(".venue a.maps")).map(a => a.href);
       const venuePhotoVisible = Array.from(document.querySelectorAll('[data-photo-slot="venue"]')).some(el => !el.hidden);
       const hasRsvpForm = Boolean(document.querySelector("section.response, form"));
+      const imgs = Array.from(document.querySelectorAll("img")).map(i => i.getAttribute("src") || "");
+      const hasDemoCoupleImg = imgs.some(s => s.includes("couple-") || s.includes("dress-") || s.includes("suit-") || s.includes("venue-"));
+      const hasNeutralHeroPlaceholder = Boolean(document.querySelector('[data-placeholder="hero"]'));
+      const archHidden = document.getElementById("arch-section")?.hidden === true;
+      const albumHidden = document.getElementById("album-section")?.hidden === true;
       return {
         hasEventA: txt.includes("Lễ Vu Quy (Buổi Sáng)"),
         leaksEventB: txt.includes("Tiệc Cưới Tối"),
@@ -322,6 +339,10 @@ async function main() {
         venueMaps,
         venuePhotoVisible,
         hasRsvpForm,
+        hasDemoCoupleImg,
+        hasNeutralHeroPlaceholder,
+        archHidden,
+        albumHidden,
       };
     })()`);
     assert(g1Check.hasEventA, "Guest 1 missing authorized Event A");
@@ -330,8 +351,10 @@ async function main() {
     assert(g1Check.venueMaps.length === 1 && g1Check.venueMaps[0].startsWith("https://www.google.com/maps/dir/?api=1&destination="), "Missing Google Maps directions URL for Event A");
     assert(!g1Check.venuePhotoVisible, "Venue photo must NOT be guessed from wedding.images[]");
     assert(!g1Check.hasRsvpForm, "WB-05 V14 must NOT include RSVP/wishes form");
+    assert(!g1Check.hasDemoCoupleImg, "Guest invite with 0 images must NEVER render demo couple/dress/suit/venue photos!");
+    assert(g1Check.hasNeutralHeroPlaceholder && g1Check.archHidden && g1Check.albumHidden, `Expected neutral hero placeholder & hidden arch/album for 0 images: ${JSON.stringify(g1Check)}`);
     await cdp.screenshot("03-wb05-guest1-390.png");
-    console.log("[PASS] Guest 1 WB-05 verified on 360/390/430px (Event A only, 0 Event B leak, Maps directions, no RSVP, no guessed venue photo)");
+    console.log("[PASS] Guest 1 WB-05 verified on 360/390/430px (Event A only, 0 demo photos, neutral hero placeholder, hidden arch/album, Maps directions, no RSVP)");
 
     // C. Guest 2 live WB-05 invitation -> BOTH Event A & Event B
     await cdp.send("Page.navigate", { url: invite2.inviteUrl });
@@ -383,6 +406,46 @@ async function main() {
     assert(errCheck.hasSafeMsg && !errCheck.leaksGuest && !errCheck.leaksCouple, `Revoked state leaked PII: ${JSON.stringify(errCheck)}`);
     await cdp.screenshot("05-wb05-revoked-safe-390.png");
     console.log("[PASS] Revoked token rendered safe Noir Editorial error screen (0 PII, 0 placeholder names)");
+
+    // F. T0 R1 P0 live test: unsupported template (ivory/1) MUST be blocked cleanly and NEVER render WB-05 V14!
+    const ivorySlug = `ivory-block-${crypto.randomUUID().slice(0, 6)}`;
+    const ivoryWed = await apiJson("POST", "/api/v1/admin/weddings", {
+      slug: ivorySlug,
+      title: `Thiệp Ivory Block (${ivorySlug})`,
+      brideName: "Ivory Bride",
+      groomName: "Ivory Groom",
+      timezone: "Asia/Ho_Chi_Minh",
+      templateId: "ivory",
+      templateVersion: "1",
+      theme: {},
+      draftContent: {},
+      retentionDays: 365,
+    }, token);
+    await apiJson("POST", `/api/v1/admin/weddings/${ivoryWed.wedding.id}/events`, {
+      slug: "tiec-ivory",
+      side: "both",
+      title: "Tiệc Ivory",
+      localDatetime: "2027-08-15T18:00",
+      timezone: "Asia/Ho_Chi_Minh",
+      venue: "Sảnh Ivory",
+      address: "Hà Nội",
+      sortOrder: 1,
+    }, token);
+    const ivoryImp = await apiJson("POST", `/api/v1/admin/weddings/${ivoryWed.wedding.id}/import/commit`, {
+      csv: "display_name,salutation,party_size_limit,event_slugs\nKhách Ivory,Thân mời,1,tiec-ivory",
+      idempotencyKey: `ivory-${ivorySlug}`,
+      duplicateStrategy: "create_separate",
+    }, token);
+    await apiJson("POST", `/api/v1/admin/weddings/${ivoryWed.wedding.id}/publish`, undefined, token);
+    const ivoryUrl = ivoryImp.invites[0].inviteUrl;
+    await cdp.send("Page.navigate", { url: ivoryUrl });
+    await cdp.waitFor(`document.getElementById("live-state-curtain")?.classList.contains("is-error")`, 15000);
+    const ivoryCheck = await cdp.eval(`({
+      hasUnsupportedMsg: document.body.innerText.toLowerCase().includes("mẫu thiệp chưa được hỗ trợ"),
+      mountedV14: Boolean(document.querySelector("main.sheet")),
+    })`);
+    assert(ivoryCheck.hasUnsupportedMsg && !ivoryCheck.mountedV14, `ivory/1 MUST be blocked without mounting V14: ${JSON.stringify(ivoryCheck)}`);
+    console.log("[PASS] T0 R1 P0 live test: ivory/1 blocked cleanly without loading WB-05 V14");
 
     // Logout synthetic API session
     await apiJson("POST", "/api/v1/admin/auth/logout", undefined, token);

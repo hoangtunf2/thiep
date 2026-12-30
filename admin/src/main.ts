@@ -31,6 +31,7 @@ import {
   REGISTERED_TEMPLATES,
   defaultVersionForTemplateId,
   resolveRegisteredTemplateInput,
+  validateTemplateLinkAction,
   type RegisteredTemplateEntry,
 } from "./template-registry";
 import type {
@@ -2320,6 +2321,12 @@ function bindAppEvents(): void {
   tplInput?.addEventListener("input", () => {
     state.templateLinkInput = tplInput.value;
     state.templateLinkError = null;
+    // Immediately invalidate stale recognition & disable Create/Attach buttons when input changes
+    state.resolvedTemplate = null;
+    const createBtn = document.getElementById("btn-create-with-tpl") as HTMLButtonElement | null;
+    const attachBtn = document.getElementById("btn-attach-tpl-wedding") as HTMLButtonElement | null;
+    if (createBtn) createBtn.disabled = true;
+    if (attachBtn) attachBtn.disabled = true;
   });
 
   document.getElementById("btn-fill-wb05-url")?.addEventListener("click", () => {
@@ -2350,11 +2357,21 @@ function bindAppEvents(): void {
   });
 
   document.getElementById("btn-create-with-tpl")?.addEventListener("click", () => {
-    if (!state.resolvedTemplate) return;
+    const liveInput =
+      (document.getElementById("tpl-link-input") as HTMLInputElement | null)?.value ??
+      state.templateLinkInput;
+    const check = validateTemplateLinkAction(liveInput);
+    if (!check.ok) {
+      state.resolvedTemplate = null;
+      state.templateLinkError = check.reason;
+      render();
+      return;
+    }
+    state.resolvedTemplate = check.entry;
     state.createForm = {
       ...emptyCreateForm(),
-      templateId: state.resolvedTemplate.id,
-      templateVersion: state.resolvedTemplate.version,
+      templateId: check.entry.id,
+      templateVersion: check.entry.version,
     };
     state.createError = null;
     state.showCreateModal = true;
@@ -2367,11 +2384,21 @@ function bindAppEvents(): void {
   });
 
   document.getElementById("btn-attach-tpl-wedding")?.addEventListener("click", async () => {
-    const resolved = state.resolvedTemplate;
+    const liveInput =
+      (document.getElementById("tpl-link-input") as HTMLInputElement | null)?.value ??
+      state.templateLinkInput;
+    const check = validateTemplateLinkAction(liveInput);
+    if (!check.ok) {
+      state.resolvedTemplate = null;
+      state.templateLinkError = check.reason;
+      render();
+      return;
+    }
+    const resolved = check.entry;
     const targetId =
       (document.getElementById("tpl-attach-wedding-select") as HTMLSelectElement | null)?.value ||
       state.attachTargetWeddingId;
-    if (!resolved || !targetId || state.attachingTemplate) return;
+    if (!targetId || state.attachingTemplate) return;
     const reqSessionGen = sessionStore.getGeneration();
     state.attachingTemplate = true;
     render();

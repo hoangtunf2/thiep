@@ -160,3 +160,15 @@ export function defaultVersionForTemplateId(templateId: string): string {
   const found = REGISTERED_TEMPLATES.find((e) => e.id === templateId);
   return found?.version ?? "1";
 }
+
+/**
+ * Click-time guard for Create / Attach Template actions (Dot T0 R1 P1 fix).
+ * Always re-validates the LIVE current input string so editing the URL box to an
+ * invalid URL after a previous recognition can NEVER create or attach the stale template.
+ */
+export function validateTemplateLinkAction(
+  currentInput: string,
+  catalog: readonly RegisteredTemplateEntry[] = REGISTERED_TEMPLATES,
+): TemplateLinkResolution {
+  return resolveRegisteredTemplateInput(currentInput, catalog);
+}
