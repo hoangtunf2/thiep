@@ -1,55 +1,42 @@
-# Báo Cáo Bàn Giao — T0: Tích Hợp Mẫu WB-05 Noir Editorial (V14) Vào Wedding Admin
+# Báo Cáo Bàn Giao (Vòng 2 — Đóng P0 & 2×P1) — T0: Tích Hợp WB-05 Noir Editorial (V14)
 
 - **Repository duy nhất:** `https://github.com/hoangtunf2/thiep.git` (không push `backup`, không merge `main`)
-- **Nhánh:** `feat/templates-t0-wb05` (tách từ nền Admin R3 đã duyệt)
-- **Code Commit SHA:** `33f0d73`
-- **Source Pin WB-05 V14:** `bc033b7f2a994cdc905132057827e8f700ccefe8` (`SOURCE-MANIFEST.json` giữ nguyên)
-- **Live Templates Preview Worker:** `https://wedding-templates-preview.wedding-core.workers.dev` (Version `e79b7e93-3d1b-4e30-804a-8be55945e4a2`, chỉ gắn `env.ASSETS`, 0 D1, 0 secrets)
-  - URL preview mẫu đã đăng ký: `https://wedding-templates-preview.wedding-core.workers.dev/templates/noir-editorial/14.0/`
-- **Live Admin Preview Worker:** `https://wedding-admin-preview.wedding-core.workers.dev` (Version `b963da24-5564-42cb-8a80-8ff8ddb7add6`, chỉ gắn `env.ASSETS`, bundle `index-CaFAcIUF.js` / `index-FaqXbfwX.css`)
-- **Live Core Preview Worker:** `https://wedding-core-preview.wedding-core.workers.dev` (chỉ cập nhật `PUBLIC_INVITE_ORIGIN` & `CORS_ALLOWED_ORIGINS` trên `env.preview` của `wrangler.jsonc`; 0 thay đổi logic Core, D1 hay Cron)
-- **Dữ liệu kiểm thử:** 100% dữ liệu giả lập (synthetic), chưa gửi SMS/Messenger thật. Lưu ý: bộ ảnh trong `assets/wb05-reference/` là ảnh mẫu tham chiếu/tái dựng minh họa, cần thay bằng ảnh thật được khách cho phép trước khi dùng thương mại.
+- **Nhánh:** `feat/templates-t0-wb05`
+- **Code Commit SHA:** `917c290`
+- **Source Pin WB-05 V14:** `bc033b7f2a994cdc905132057827e8f700ccefe8`
+- **Live Templates Preview Worker:** `https://wedding-templates-preview.wedding-core.workers.dev` (Version `6b769da7-3920-47b3-9289-4cbaf33922bf`, chỉ gắn `env.ASSETS`, 0 D1, 0 secrets)
+- **Live Admin Preview Worker:** `https://wedding-admin-preview.wedding-core.workers.dev` (Version `f4c755d7-a085-4eeb-b0b4-bf130789a374`, chỉ gắn `env.ASSETS`, bundle `index-D7BtINU9.js` / `index-FaqXbfwX.css`)
+- **Live Core Preview Worker:** `https://wedding-core-preview.wedding-core.workers.dev` (giữ nguyên 100%, 0 thay đổi logic/D1/Cron)
+- **Dữ liệu kiểm thử:** 100% dữ liệu giả lập (synthetic), chưa gửi thật, không đổi thẩm mỹ V14 hay giao diện Admin hiện tại.
 
 ---
 
-## 1. Hạng mục đã hoàn thiện theo yêu cầu T0
+## 1. Đã đóng dứt điểm cả 3 lỗi từ Nghiệm thu T0 Vòng 1
 
-1. **Đăng ký mẫu `noir-editorial` phiên bản `14.0` (WB-05) trong Template Registry (`admin/src/template-registry.ts`):**
-   - Chỉ chấp nhận alias đã đăng ký (`WB-05`, `noir-editorial`, `noir-editorial@14.0`) hoặc URL preview chính thức trên `https://wedding-templates-preview.wedding-core.workers.dev/templates/noir-editorial/14.0/`.
-   - Chặn tuyệt đối URL website tùy ý bên ngoài, `http://`, `javascript:`, hoặc path chưa đăng ký (**0 fetch calls**). Không lưu path review riêng khó đoán vào repo/catalog/public DTO.
-   - Cố định phiên bản bất biến `(templateId, templateVersion)` trên snapshot phát hành: xóa alias preview hoặc đăng ký thêm phiên bản mới (V15) không làm đổi các link V14 đã phát hành.
-2. **Tích hợp nguyên bản WB-05 Noir Editorial V14 (`templates/public/templates/noir-editorial/14.0/`):**
-   - Giữ nguyên 100% font nhúng OFL (Barlow Condensed + Cormorant Garamond), CSS inline, hiệu ứng mở cánh, chồng tên nửa chữ lên ảnh, lớp hoa một bên với alpha mask, sóng SVG, carousel ngang, cùng đúng hai file `motion-v13.js` và `album-carousel-v7.js`.
-   - Bỏ hoàn toàn RSVP/wishes theo yêu cầu riêng của WB-05; không thêm thanh demo hay nhãn kỹ thuật.
-   - Kết nối trực tiếp Core Public API v1 (`POST /api/v1/public/invitation/resolve` chỉ đọc, và `POST /api/v1/public/invitation/open` chỉ gửi khi khách thực sự bấm **`MỞ THIỆP`**) qua `wb05-live-resolver.js` dùng `textContent` thuần (chống XSS).
-   - **Quy tắc ảnh địa điểm:** Không đoán ảnh địa điểm từ thứ tự hoặc `alt` của `wedding.images[]`; ẩn gọn khối ảnh địa điểm trên link khách thực tế (vì `wedding.images[]` V1 là mảng phẳng dùng chung đám cưới), chỉ dùng `wedding.images[]` cho các vị trí dùng chung toàn thiệp.
-   - Nút **Chỉ đường** mở Google Maps (`https://www.google.com/maps/dir/?api=1&destination=...`, xác thực hostname Google Maps chính thức, không nhúng bản đồ, không API key).
-   - Màn hình lỗi (404 / 410 hết hạn / thu hồi / lỗi mạng) hiển thị giao diện Noir Editorial gọn gàng, **0 rò rỉ PII và 0 tên mẫu mặc định**.
-3. **Mục "Liên kết mẫu thiệp" trong Wedding Admin (`admin/src/main.ts`):**
-   - Dán URL WB-05 đã đăng ký (hoặc bấm `Dùng link mẫu WB-05 (V14)`) → bấm **Nhận diện mẫu** → chọn **Tạo thiệp mới với mẫu này** hoặc **Gắn vào thiệp đang chỉnh sửa**.
-   - Tab **Giao diện** trong chi tiết thiệp bổ sung lựa chọn `WB-05 · Noir Editorial (V14)` và lưu đúng `templateVersion: "14.0"`.
+| Mức độ | Lỗi Dot chỉ ra | Biện pháp khắc phục (`917c290`) |
+|--------|----------------|---------------------------------|
+| **P0** | `/i/<token>` luôn trả `guest.html` V14; `noir-editorial/15.0` hoặc `ivory/1` vẫn hiện UI/JS V14. | Chuyển `/i/<token>` trong `templates/worker.ts` sang phục vụ trang bootstrap trung tính `/guest-bootstrap.html` + `/renderer-registry.js` + `/guest-bootstrap.js`. Chỉ nạp HTML/CSS/JS của V14 khi `(dto.wedding.template.id, dto.wedding.template.version)` khớp chính xác `noir-editorial@14.0` trong `WeddingTemplateRendererRegistry`. Mọi mẫu/phiên bản chưa có renderer (`ivory/1`, `noir-editorial/15.0`) bị chặn ngay với màn hình *"Mẫu thiệp chưa được hỗ trợ"* mà **không tải UI/JS V14**. |
+| **P1** | Ảnh khách bị thay bằng ảnh demo (`guest.html` giữ `src` ảnh minh họa; 0 hoặc 1 ảnh vẫn hiện ảnh demo ở vòm). | Xóa sạch toàn bộ `src`/`srcset` ảnh demo cặp đôi/địa điểm/trang phục/album khỏi `guest.html` (ảnh demo chỉ còn ở trang xem mẫu tĩnh `index.html`). Trong `planWb05WeddingImages` (`wb05-live-resolver.js`): 0 ảnh → hero dùng placeholder biên tập trung tính, ẩn vòm & album; 1 ảnh → gắn vào hero, ẩn vòm & album (không lộ ảnh demo ở vòm); ≥ 2 ảnh → gắn đúng `images[0]` (hero), `images[1]` (vòm), và toàn bộ `images[]` (album). Tuyệt đối không đoán ảnh địa điểm hay trang phục. |
+| **P1** | Nhận WB-05 rồi sửa ô URL thành URL không hợp lệ nhưng chưa bấm Nhận diện: nút Tạo/Gắn vẫn chọn WB-05 cũ. | Khi sự kiện `input` trên `#tpl-link-input` thay đổi: lập tức xóa `state.resolvedTemplate = null` và vô hiệu hóa ngay cả 2 nút Tạo/Gắn. Đồng thời tại lúc click Tạo hoặc Gắn, gọi `validateTemplateLinkAction(liveInput)` xác thực lại trực tiếp giá trị hiện tại của ô URL (**0 API call** nếu không hợp lệ). |
 
 ---
 
 ## 2. Kết quả kiểm thử tự động & Chrome E2E thực tế
 
-- **Admin (`admin/`):** `tsc --noEmit` **0 lỗi**, **16/16 unit tests PASS** (gồm test allowlist, chặn URL tùy ý, xóa alias không hỏng V14, thêm V15 không đổi V14), `vite build` **PASS**.
+- **Admin (`admin/`):** `tsc --noEmit` **0 lỗi**, **19/19 unit tests PASS** (16 test cũ + 3 suite hồi quy mới cho P0 renderer registry `ivory/1` / `noir-editorial/15.0` / pin V14 khi thêm V15, P1 kiểm tra `guest.html` + 0/1/3 ảnh, và P1 sửa URL rồi click ngay + đổi alias hợp lệ gắn đúng thiệp), `vite build` **PASS**.
 - **Core API:** `tsc --noEmit` **0 lỗi**, **21/21 file, 76/76 tests PASS**.
 - **Chrome Headless E2E (`scripts/t0-wb05-e2e.mjs`) trên live Cloudflare Preview:**
-  - **Admin Desktop `1366×768`:** Chặn URL `https://evil.example/fake-template`, nhận diện chính xác URL WB-05 V14.
-  - **Mobile `360px`, `390px`, `430px`:** `overflow = false`, 0 lỗi console/CSP/exception, `localStorage = 0`, `sessionStorage = 0`.
-  - **2 khách / 2 sự kiện:**
-    - Khách 1 (`Anh Minh Quân`, chỉ mời *Lễ Vu Quy*): chỉ hiển thị *Lễ Vu Quy*, **không lộ** *Tiệc Cưới Tối*, 1 nút Chỉ đường Google Maps, không có form RSVP/wishes, không đoán ảnh địa điểm.
-    - Khách 2 (`Chị Thảo Vy`, mời cả 2 buổi): hiển thị đủ cả *Lễ Vu Quy* và *Tiệc Cưới Tối* với 2 nút Chỉ đường Google Maps.
-  - **Gia hạn +7 ngày:** Link Khách 2 vẫn hoạt động và giữ nguyên phiên bản `14.0`.
-  - **Thu hồi link Khách 1:** Hiển thị màn hình *"Thiệp mời không còn khả dụng"* an toàn, 0 PII, 0 tên mẫu mặc định.
-  - *Ghi chú:* Kiểm thử thực tế trên **Safari iPhone thật** cần Hoàng mở trực tiếp link preview trên máy iPhone để duyệt cảm nhận chuyển động/font thực tế.
+  - **Admin Desktop `1366×768`:** Chặn URL lạ, nhận diện WB-05 V14, và xác minh sửa ô URL lập tức khóa cả 2 nút Tạo/Gắn.
+  - **Mobile `360/390/430px` (0 ảnh upload):** 0 ảnh demo cặp đôi/trang phục/địa điểm, placeholder hero trung tính, ẩn vòm/album, 2 khách / 2 sự kiện đúng quyền, gia hạn +7 ngày giữ nguyên V14, thu hồi link 0 PII.
+  - **Chặn mẫu chưa hỗ trợ trên live preview:** Tạo thiệp `ivory/1` thật trên Core preview → mở `/i/<token>` xác nhận hiện *"Mẫu thiệp chưa được hỗ trợ"* và **không mount `main.sheet` của V14**.
+  - **0 lỗi console, 0 lỗi CSP, 0 exception, `localStorage = 0`, `sessionStorage = 0`**.
+  - *Ghi chú:* Kiểm thử trên **Safari iPhone thật** vẫn cần Hoàng mở trực tiếp link preview trên máy iPhone để duyệt trước khi chốt dùng dữ liệu thật.
 
 ---
 
 ## 3. Ảnh chụp kiểm chứng (`docs/screenshots/t0/`)
-- `01-admin-template-link-desktop.png` (Admin `Liên kết mẫu thiệp` 1366×768)
-- `02-wb05-cover-390.png` (Màn mở thiệp WB-05 cá nhân hóa `Anh Minh Quân` 390×844)
-- `03-wb05-guest1-390.png` (WB-05 mở hoàn tất — chồng tên nửa chữ, marquee, dữ liệu từ Core API 390×844)
-- `04-wb05-guest2-two-events-390.png` (Khách 2 mời đủ 2 sự kiện 390×844)
-- `05-wb05-revoked-safe-390.png` (Màn hình link thu hồi/hết hạn an toàn 0 PII 390×844)
+- `01-admin-template-link-desktop.png`
+- `02-wb05-cover-390.png`
+- `03-wb05-guest1-390.png` (placeholder trung tính 0 ảnh demo)
+- `04-wb05-guest2-two-events-390.png`
+- `05-wb05-revoked-safe-390.png`
