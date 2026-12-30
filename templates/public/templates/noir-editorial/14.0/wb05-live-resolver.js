@@ -87,31 +87,130 @@
     };
   }
 
+  function clampNum(v, min, max) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return min;
+    return Math.min(max, Math.max(min, n));
+  }
+
+  const ALLOWED_FONT_VARS = {
+    condensed: "var(--cond)",
+    serif: "var(--serif)",
+    sans: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+  };
+
   /**
-   * Pure image slot planner for live WB-05 guest invitations (Dot T0 R1 P1 fix).
-   * - Accepts ONLY valid https:// wedding-wide images from `dto.wedding.images`.
+   * Pure image slot planner for live WB-05 guest invitations (T0 R1 P1 + E1 explicit slot overrides).
+   * - Accepts ONLY valid https:// wedding-wide images from explicit `imageSlots` or `dto.wedding.images`.
    * - NEVER falls back to demo couple/dress/venue/album photos.
-   * - 0 images -> hero uses neutral placeholder; arch & album hidden.
-   * - 1 image -> hero uses images[0]; arch & album hidden (never shows demo at arch).
-   * - 2+ images -> hero uses images[0], arch uses images[1], album uses all valid images.
    * - NEVER guesses venue or dress images from `wedding.images[]`.
    */
-  function planWb05WeddingImages(images) {
+  function planWb05WeddingImages(images, imageSlotsOverride) {
     const safeUrls = (Array.isArray(images) ? images : [])
       .map((img) =>
         img && typeof img.url === "string" && isSafeHttpsUrl(img.url)
-          ? { url: img.url, alt: String(img.alt || "Ảnh cặp đôi") }
+          ? { url: img.url, alt: String(img.alt || "Ảnh cặp đôi"), posX: 50, posY: 50, zoom: 1 }
           : null,
       )
       .filter(Boolean);
 
+    const slots = imageSlotsOverride && typeof imageSlotsOverride === "object" ? imageSlotsOverride : null;
+    const readExplicitSlot = (key) => {
+      if (!slots || !Object.prototype.hasOwnProperty.call(slots, key)) return undefined;
+      const raw = slots[key];
+      if (!raw || typeof raw !== "object") return undefined;
+      if (raw.url === "") return null; // Explicitly cleared by studio staff!
+      if (typeof raw.url === "string" && isSafeHttpsUrl(raw.url)) {
+        return {
+          url: raw.url,
+          alt: String(raw.alt || "Ảnh cặp đôi"),
+          posX: clampNum(raw.posX ?? 50, 0, 100),
+          posY: clampNum(raw.posY ?? 50, 0, 100),
+          zoom: clampNum(raw.zoom ?? 1, 1, 2),
+        };
+      }
+      return undefined;
+    };
+
+    const explicitHero = readExplicitSlot("hero");
+    const explicitArch = readExplicitSlot("arch");
+
+    const heroImage = explicitHero !== undefined ? explicitHero : safeUrls[0] || null;
+    const archImage = explicitArch !== undefined ? explicitArch : safeUrls.length >= 2 ? safeUrls[1] : null;
+
+    const explicitGallery = ["gallery-1", "gallery-2", "gallery-3", "gallery-4"]
+      .map((k) => readExplicitSlot(k))
+      .filter((x) => x !== undefined && x !== null);
+
+    const hasAnyExplicitGalleryKey =
+      slots &&
+      ["gallery-1", "gallery-2", "gallery-3", "gallery-4"].some((k) =>
+        Object.prototype.hasOwnProperty.call(slots, k),
+      );
+
+    const albumImages = hasAnyExplicitGalleryKey
+      ? explicitGallery
+      : safeUrls.length >= 2
+        ? safeUrls
+        : [];
+
     return {
-      heroImage: safeUrls[0] || null,
-      archImage: safeUrls.length >= 2 ? safeUrls[1] : null,
-      albumImages: safeUrls.length >= 2 ? safeUrls : [],
+      heroImage,
+      archImage,
+      albumImages,
       venueImage: null,
       dressImages: [],
     };
+  }
+
+  function applyTextVisualOverrides(vo) {
+    if (
+      !vo ||
+      vo.schemaVersion !== 1 ||
+      vo.templateId !== "noir-editorial" ||
+      vo.templateVersion !== "14.0" ||
+      !vo.textSlots ||
+      typeof vo.textSlots !== "object"
+    ) {
+      return;
+    }
+
+    const slotDomMap = {
+      "hero.groom": document.getElementById("hero-groom-name"),
+      "hero.bride": document.getElementById("hero-bride-name"),
+      "names.headline": document.getElementById("names-headline"),
+      "names.story": document.getElementById("names-story"),
+      "dress.copy": document.getElementById("dress-copy"),
+      "footer.copy": document.getElementById("footer-copy"),
+    };
+
+    for (const [key, el] of Object.entries(slotDomMap)) {
+      const ov = vo.textSlots[key];
+      if (!el || !ov || typeof ov !== "object") continue;
+
+      if (
+        (key === "names.headline" || key === "dress.copy" || key === "footer.copy") &&
+        typeof ov.customText === "string" &&
+        ov.customText.trim()
+      ) {
+        el.textContent = ov.customText.trim();
+      }
+      if (typeof ov.fontFamily === "string" && ALLOWED_FONT_VARS[ov.fontFamily]) {
+        el.style.fontFamily = ALLOWED_FONT_VARS[ov.fontFamily];
+      }
+      if (typeof ov.color === "string" && /^#[0-9A-Fa-f]{6}$/.test(ov.color)) {
+        el.style.color = ov.color;
+      }
+      if (ov.align === "left" || ov.align === "center" || ov.align === "right") {
+        el.style.textAlign = ov.align;
+      }
+      const scale = ov.fontSizeScale !== undefined ? clampNum(ov.fontSizeScale, 0.75, 1.35) : 1;
+      const ox = ov.offsetX !== undefined ? clampNum(ov.offsetX, -24, 24) : 0;
+      const oy = ov.offsetY !== undefined ? clampNum(ov.offsetY, -24, 24) : 0;
+      if (scale !== 1 || ox !== 0 || oy !== 0) {
+        el.style.transform = `translate(${ox}px, ${oy}px) scale(${scale})`;
+      }
+    }
   }
 
   function renderCalendarGrid(container, year, month, highlightDay) {
@@ -148,10 +247,18 @@
     }
   }
 
-  function applyWeddingWideImages(images) {
-    const plan = planWb05WeddingImages(images);
+  function applyWeddingWideImages(images, imageSlotsOverride) {
+    const plan = planWb05WeddingImages(images, imageSlotsOverride);
 
-    // 1. Hero slot: real wedding-wide image[0] OR keep neutral editorial placeholder (0 demo photos)
+    const applyImgCrop = (imgEl, spec) => {
+      imgEl.style.objectFit = "cover";
+      imgEl.style.objectPosition = `${spec.posX}% ${spec.posY}%`;
+      if (spec.zoom !== 1) {
+        imgEl.style.transform = `scale(${spec.zoom})`;
+      }
+    };
+
+    // 1. Hero slot: real wedding-wide image OR keep neutral editorial placeholder (0 demo photos)
     const heroSlot = document.querySelector('[data-photo-slot="hero"]');
     if (heroSlot && plan.heroImage) {
       while (heroSlot.firstChild) heroSlot.removeChild(heroSlot.firstChild);
@@ -160,10 +267,11 @@
       img.alt = plan.heroImage.alt;
       img.loading = "eager";
       img.decoding = "async";
+      applyImgCrop(img, plan.heroImage);
       heroSlot.appendChild(img);
     }
 
-    // 2. Arch section: ONLY show when a real 2nd wedding-wide image exists; otherwise stay hidden
+    // 2. Arch section: ONLY show when a real arch image exists; otherwise stay hidden
     const archSection = document.getElementById("arch-section");
     const archSlot = document.querySelector('[data-photo-slot="arch"]');
     if (archSection && archSlot) {
@@ -174,6 +282,7 @@
         img.alt = plan.archImage.alt;
         img.loading = "lazy";
         img.decoding = "async";
+        applyImgCrop(img, plan.archImage);
         archSlot.appendChild(img);
         archSection.hidden = false;
       } else {
@@ -197,6 +306,7 @@
           img.alt = item.alt;
           img.loading = "lazy";
           img.decoding = "async";
+          applyImgCrop(img, item);
           slide.appendChild(img);
           albumTrack.appendChild(slide);
         });
@@ -353,7 +463,19 @@
       });
     }
 
-    applyWeddingWideImages(w.images);
+    const vo =
+      w.theme && typeof w.theme === "object" && w.theme.visualOverrides
+        ? w.theme.visualOverrides
+        : null;
+    const matchedImageSlots =
+      vo &&
+      vo.schemaVersion === 1 &&
+      vo.templateId === "noir-editorial" &&
+      vo.templateVersion === "14.0"
+        ? vo.imageSlots
+        : null;
+
+    applyWeddingWideImages(w.images, matchedImageSlots);
 
     const footerCouple = document.getElementById("footer-couple-name");
     const footerDate = document.getElementById("footer-date");
@@ -362,6 +484,8 @@
       footerDate.textContent = `${primaryDate.dd}.${primaryDate.mm}.${primaryDate.year}`;
       footerDate.setAttribute("datetime", `${primaryDate.year}-${primaryDate.mm}-${primaryDate.dd}`);
     }
+
+    applyTextVisualOverrides(vo);
 
     let openRecorded = false;
     const openBtn = document.getElementById("open-button");

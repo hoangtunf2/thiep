@@ -70,6 +70,98 @@ export const loginSchema = z.object({
   password: z.string().min(1).max(128),
 });
 
+const ALLOWED_TEXT_SLOT_KEYS = new Set([
+  "hero.groom",
+  "hero.bride",
+  "hero.save",
+  "names.headline",
+  "names.story",
+  "dress.copy",
+  "footer.copy",
+]);
+
+const ALLOWED_IMAGE_SLOT_KEYS = new Set([
+  "hero",
+  "arch",
+  "gallery-1",
+  "gallery-2",
+  "gallery-3",
+  "gallery-4",
+]);
+
+const textSlotOverrideSchema = z
+  .object({
+    fontFamily: z.enum(["condensed", "serif", "sans"]).optional(),
+    fontSizeScale: z.number().min(0.75).max(1.35).optional(),
+    color: z
+      .string()
+      .regex(/^#[0-9A-Fa-f]{6}$/)
+      .optional(),
+    align: z.enum(["left", "center", "right"]).optional(),
+    offsetX: z.number().min(-24).max(24).optional(),
+    offsetY: z.number().min(-24).max(24).optional(),
+    customText: z.string().max(400).optional(),
+  })
+  .strict();
+
+const imageSlotOverrideSchema = z
+  .object({
+    url: z
+      .string()
+      .max(1000)
+      .refine((v) => v === "" || (v.startsWith("https://") && isSafeHttpUrl(v)), {
+        message: "Image slot URL must be empty or a safe https:// URL",
+      })
+      .optional(),
+    alt: z.string().max(160).optional(),
+    posX: z.number().min(0).max(100).optional(),
+    posY: z.number().min(0).max(100).optional(),
+    zoom: z.number().min(1).max(2).optional(),
+  })
+  .strict();
+
+export const visualOverridesSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    templateId: z
+      .string()
+      .regex(/^[a-z0-9-]+$/)
+      .max(64),
+    templateVersion: z
+      .string()
+      .regex(/^[a-zA-Z0-9._-]+$/)
+      .max(32),
+    textSlots: z
+      .record(z.string(), textSlotOverrideSchema)
+      .refine(
+        (rec) => Object.keys(rec).every((k) => ALLOWED_TEXT_SLOT_KEYS.has(k)),
+        { message: "Unknown text slot key in visualOverrides" },
+      )
+      .default({}),
+    imageSlots: z
+      .record(z.string(), imageSlotOverrideSchema)
+      .refine(
+        (rec) => Object.keys(rec).every((k) => ALLOWED_IMAGE_SLOT_KEYS.has(k)),
+        { message: "Unknown image slot key in visualOverrides" },
+      )
+      .default({}),
+  })
+  .strict();
+
+const weddingThemeSchema = z
+  .object({
+    accent: z
+      .string()
+      .regex(/^#[0-9A-Fa-f]{6}$/)
+      .optional(),
+    background: z
+      .string()
+      .regex(/^#[0-9A-Fa-f]{6}$/)
+      .optional(),
+    visualOverrides: visualOverridesSchema.optional(),
+  })
+  .passthrough();
+
 export const createWeddingSchema = z.object({
   studioId: z.string().min(1).max(64).default("studio-default"),
   slug: z
@@ -91,19 +183,7 @@ export const createWeddingSchema = z.object({
     .regex(/^[a-zA-Z0-9._-]+$/)
     .max(32)
     .default("1"),
-  theme: z
-    .object({
-      accent: z
-        .string()
-        .regex(/^#[0-9A-Fa-f]{6}$/)
-        .optional(),
-      background: z
-        .string()
-        .regex(/^#[0-9A-Fa-f]{6}$/)
-        .optional(),
-    })
-    .passthrough()
-    .default({ accent: "#922B3E" }),
+  theme: weddingThemeSchema.default({ accent: "#922B3E" }),
   draftContent: z
     .object({
       brideParents: z.string().max(200).optional(),
@@ -130,19 +210,7 @@ export const updateWeddingSchema = z.object({
     .regex(/^[a-zA-Z0-9._-]+$/)
     .max(32)
     .optional(),
-  theme: z
-    .object({
-      accent: z
-        .string()
-        .regex(/^#[0-9A-Fa-f]{6}$/)
-        .optional(),
-      background: z
-        .string()
-        .regex(/^#[0-9A-Fa-f]{6}$/)
-        .optional(),
-    })
-    .passthrough()
-    .optional(),
+  theme: weddingThemeSchema.optional(),
   draftContent: z
     .object({
       brideParents: z.string().max(200).optional(),

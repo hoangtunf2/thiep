@@ -54,6 +54,24 @@ export function buildValidatedWeddingSnapshot(
   media: MediaAssetRow[],
 ): PublishedWeddingContent {
   const theme = safeParseJsonObject(wedding.theme_json);
+  // Sanitize any visualOverrides plain-text fields defensively before publishing immutable snapshot
+  if (theme.visualOverrides && typeof theme.visualOverrides === "object") {
+    const vo = theme.visualOverrides as Record<string, unknown>;
+    if (vo.textSlots && typeof vo.textSlots === "object") {
+      for (const slot of Object.values(vo.textSlots as Record<string, Record<string, unknown>>)) {
+        if (slot && typeof slot.customText === "string") {
+          slot.customText = sanitizePlainText(slot.customText);
+        }
+      }
+    }
+    if (vo.imageSlots && typeof vo.imageSlots === "object") {
+      for (const slot of Object.values(vo.imageSlots as Record<string, Record<string, unknown>>)) {
+        if (slot && typeof slot.alt === "string") {
+          slot.alt = sanitizePlainText(slot.alt);
+        }
+      }
+    }
+  }
   const draft = safeParseJsonObject(wedding.draft_content_json);
 
   const couple: PublishedWeddingContent["couple"] = {

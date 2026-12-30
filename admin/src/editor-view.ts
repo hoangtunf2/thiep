@@ -1,0 +1,534 @@
+import {
+  ALLOWED_EDITOR_FONTS,
+  ALLOWED_EDITOR_SWATCHES,
+  getEditableSchemaForTemplate,
+  type EditableSlotDefinition,
+  type EditorFontChoice,
+  type ImageSlotKey,
+  type TextSlotKey,
+  type VisualOverridesPayload,
+} from "./editor-schema";
+import { esc, formatVnDatetime } from "./format";
+import { icons } from "./icons";
+import type { WeddingDetailResponse } from "./types";
+
+export interface EditorRenderContext {
+  detail: WeddingDetailResponse;
+  draft: {
+    brideName: string;
+    groomName: string;
+    story: string;
+    templateId: string;
+    templateVersion: string;
+    visualOverrides: VisualOverridesPayload;
+  };
+  selectedSectionId: string;
+  selectedSlotKey: TextSlotKey | ImageSlotKey | null;
+  previewWidth: 360 | 390 | 430;
+  canUndo: boolean;
+  canRedo: boolean;
+  locked: boolean;
+  canWrite: boolean;
+  busy: boolean;
+  addingMedia: boolean;
+}
+
+const FONT_CSS_MAP: Record<EditorFontChoice, string> = {
+  condensed: '"Arial Narrow", "Segoe UI", system-ui, sans-serif',
+  serif: 'Georgia, "Times New Roman", serif',
+  sans: '"Segoe UI", system-ui, -apple-system, sans-serif',
+};
+
+function findSlotDef(
+  templateId: string,
+  templateVersion: string,
+  slotKey: string | null,
+): EditableSlotDefinition | null {
+  if (!slotKey) return null;
+  const schema = getEditableSchemaForTemplate(templateId, templateVersion);
+  if (!schema) return null;
+  for (const sec of schema.sections) {
+    const found = sec.slots.find((s) => s.key === slotKey);
+    if (found) return found;
+  }
+  return null;
+}
+
+function getSlotTextValue(
+  slotDef: EditableSlotDefinition,
+  draft: EditorRenderContext["draft"],
+): string {
+  if (slotDef.coreField === "groomName") return draft.groomName;
+  if (slotDef.coreField === "brideName") return draft.brideName;
+  if (slotDef.coreField === "story") return draft.story;
+  const ov = draft.visualOverrides.textSlots[slotDef.key as TextSlotKey];
+  if (ov?.customText !== undefined) return ov.customText;
+  return slotDef.defaultText ?? "";
+}
+
+function renderPhotoPreviewBox(
+  slotKey: ImageSlotKey,
+  label: string,
+  selected: boolean,
+  overrides: VisualOverridesPayload,
+): string {
+  const ov = overrides.imageSlots[slotKey];
+  const url = ov?.url && ov.url.startsWith("https://") ? ov.url : "";
+  return `
+    <div
+      class="ed-photo-box editor-clickable ${selected ? "is-selected" : ""}"
+      data-editor-slot="${esc(slotKey)}"
+      data-editor-kind="image"
+      tabindex="0"
+      role="button"
+      aria-label="Chọn khung ảnh ${esc(label)}"
+    >
+      ${
+        url
+          ? `<img class="ed-photo-img" data-ed-img-slot="${esc(slotKey)}" src="${esc(url)}" alt="${esc(ov?.alt || label)}" />`
+          : `<div class="ed-photo-empty"><span>${esc(slotKey)}</span><small>Chưa gắn ảnh (không dùng ảnh demo)</small></div>`
+      }
+    </div>
+  `;
+}
+
+export function renderVisualEditorTab(ctx: EditorRenderContext): string {
+  const { detail, draft, selectedSectionId, selectedSlotKey, previewWidth, locked, canWrite, busy } = ctx;
+  const schema = getEditableSchemaForTemplate(draft.templateId, draft.templateVersion);
+
+  if (!schema) {
+    return `
+      <div class="card">
+        <h3>Trình chỉnh sửa thiệp trực quan</h3>
+        <div class="banner banner-warn">
+          Mẫu <strong>${esc(draft.templateId)} (v${esc(draft.templateVersion)})</strong> chưa có schema chỉnh sửa trực quan.
+          Hãy chọn mẫu <strong>WB-05 · Noir Editorial (V14)</strong> trong tab <strong>Giao diện</strong> hoặc mục <strong>Liên kết mẫu thiệp</strong>.
+        </div>
+      </div>
+    `;
+  }
+
+  const dis = locked || !canWrite || busy ? "disabled" : "";
+  const activeSlot = findSlotDef(draft.templateId, draft.templateVersion, selectedSlotKey);
+  const activeSection = schema.sections.find((s) => s.id === selectedSectionId) ?? schema.sections[0]!;
+  const vo = draft.visualOverrides;
+
+  const groomUpper = (draft.groomName || "CHÚ RỂ").trim().toUpperCase();
+  const brideUpper = (draft.brideName || "CÔ DÂU").trim().toUpperCase();
+  const pairUpper = `${groomUpper} & ${brideUpper}`;
+  const firstEvent = detail.events[0] ?? null;
+
+  const namesHeadlineText =
+    vo.textSlots["names.headline"]?.customText ?? "KÍNH MỜI BẠN!";
+  const storyText =
+    draft.story.trim() ||
+    "Chúng mình trân trọng kính mời bạn đến dự lễ cưới và cùng sẻ chia khoảnh khắc trọng đại.";
+  const dressCopyText =
+    vo.textSlots["dress.copy"]?.customText ??
+    "Sự hiện diện của bạn là niềm vui của chúng mình. Hãy chọn trang phục theo những tông màu nhẹ nhàng này nếu thuận tiện.";
+  const footerCopyText =
+    vo.textSlots["footer.copy"]?.customText ??
+    "Trân trọng kính mời bạn đến chung vui cùng chúng mình trong ngày trọng đại.";
+
+  return `
+    <div class="editor-shell">
+      <!-- LEFT COLUMN: Section list + Undo/Redo + Reset -->
+      <aside class="editor-col-left card">
+        <div class="ed-left-head">
+          <h3 class="ed-col-title">Danh sách khối</h3>
+          <div class="ed-history-row">
+            <button type="button" class="btn btn-sm" id="btn-editor-undo" ${dis || !ctx.canUndo ? "disabled" : ""} title="Hoàn tác">↩ Hoàn tác</button>
+            <button type="button" class="btn btn-sm" id="btn-editor-redo" ${dis || !ctx.canRedo ? "disabled" : ""} title="Làm lại">↪ Làm lại</button>
+          </div>
+        </div>
+
+        <div class="ed-section-list">
+          ${schema.sections
+            .map(
+              (sec) => `
+                <div class="ed-section-group">
+                  <button
+                    type="button"
+                    class="ed-sec-btn ${selectedSectionId === sec.id ? "active" : ""}"
+                    data-editor-section="${esc(sec.id)}"
+                  >
+                    <span>${esc(sec.label)}</span>
+                    ${!sec.editable ? `<span class="ed-readonly-tag">Từ Core</span>` : ""}
+                  </button>
+                  ${
+                    sec.slots.length > 0
+                      ? `
+                        <div class="ed-slot-sublist">
+                          ${sec.slots
+                            .map(
+                              (sl) => `
+                                <button
+                                  type="button"
+                                  class="ed-slot-btn ${selectedSlotKey === sl.key ? "active" : ""}"
+                                  data-editor-slot="${esc(sl.key)}"
+                                  data-editor-section="${esc(sec.id)}"
+                                >
+                                  <span class="ed-slot-kind">${sl.kind === "image" ? "Ảnh" : "Chữ"}</span>
+                                  <span>${esc(sl.label)}</span>
+                                </button>
+                              `,
+                            )
+                            .join("")}
+                        </div>
+                      `
+                      : ""
+                  }
+                </div>
+              `,
+            )
+            .join("")}
+        </div>
+
+        <div class="ed-left-footer">
+          <button type="button" class="btn btn-sm w-full" id="btn-editor-reset-all" ${dis}>
+            Khôi phục mặc định mẫu
+          </button>
+        </div>
+      </aside>
+
+      <!-- CENTER COLUMN: Authenticated Phone Preview (360 / 390 / 430px) -->
+      <section class="editor-col-center">
+        <div class="ed-preview-toolbar">
+          <div class="ed-width-group" role="group" aria-label="Khổ màn hình điện thoại">
+            <button type="button" class="btn btn-sm ${previewWidth === 360 ? "btn-navy" : ""}" data-preview-width="360">360px</button>
+            <button type="button" class="btn btn-sm ${previewWidth === 390 ? "btn-navy" : ""}" data-preview-width="390">390px</button>
+            <button type="button" class="btn btn-sm ${previewWidth === 430 ? "btn-navy" : ""}" data-preview-width="430">430px</button>
+          </div>
+          <span class="muted">Bấm trực tiếp vào chữ hoặc ảnh để chỉnh sửa</span>
+        </div>
+
+        <div class="ed-phone-viewport">
+          <div class="ed-phone-frame ed-w-${previewWidth}" id="editor-phone-frame">
+            <div class="ed-wb-marquee">${esc(pairUpper)} · ${esc(pairUpper)}</div>
+
+            <!-- Hero Block -->
+            <div class="ed-wb-hero" data-ed-block="hero">
+              <div class="ed-wb-save"><span>SAVE</span><span>THE</span><span>DATE</span></div>
+              <div class="ed-wb-portrait-stack">
+                <div
+                  class="ed-wb-name-top editor-clickable ${selectedSlotKey === "hero.groom" ? "is-selected" : ""}"
+                  data-editor-slot="hero.groom"
+                  data-ed-text-slot="hero.groom"
+                  tabindex="0"
+                  role="button"
+                >${esc(groomUpper)}</div>
+                ${renderPhotoPreviewBox("hero", "Ảnh chính cặp đôi", selectedSlotKey === "hero", vo)}
+                <div
+                  class="ed-wb-name-bottom editor-clickable ${selectedSlotKey === "hero.bride" ? "is-selected" : ""}"
+                  data-editor-slot="hero.bride"
+                  data-ed-text-slot="hero.bride"
+                  tabindex="0"
+                  role="button"
+                >${esc(brideUpper)}</div>
+              </div>
+              <div class="ed-wb-date-footer">
+                <span>${firstEvent ? esc(formatVnDatetime(firstEvent.local_datetime)) : "Chưa có lịch sự kiện"}</span>
+                <span>↓</span>
+              </div>
+            </div>
+
+            <!-- Names Oval Block -->
+            <div class="ed-wb-oval" data-ed-block="names">
+              <div
+                class="ed-wb-oval-headline editor-clickable ${selectedSlotKey === "names.headline" ? "is-selected" : ""}"
+                data-editor-slot="names.headline"
+                data-ed-text-slot="names.headline"
+                tabindex="0"
+                role="button"
+              >${esc(namesHeadlineText)}</div>
+              <p
+                class="ed-wb-oval-story editor-clickable ${selectedSlotKey === "names.story" ? "is-selected" : ""}"
+                data-editor-slot="names.story"
+                data-ed-text-slot="names.story"
+                tabindex="0"
+                role="button"
+              >${esc(storyText)}</p>
+              <div class="ed-wb-oval-couple">${esc(groomUpper)} <i>&amp;</i> ${esc(brideUpper)}</div>
+            </div>
+
+            <!-- Venue / Events Read-only Block -->
+            <div class="ed-wb-section" data-ed-block="venue">
+              <div class="ed-wb-heading">ĐỊA ĐIỂM (${detail.events.length} SỰ KIỆN)</div>
+              ${
+                detail.events.length === 0
+                  ? `<div class="muted">Chưa có sự kiện. Thêm trong tab Lịch cưới &amp; địa điểm.</div>`
+                  : detail.events
+                      .map(
+                        (ev) => `
+                          <div class="ed-wb-event-row">
+                            <strong>${esc(ev.title)} — ${esc(ev.venue)}</strong>
+                            <div>${esc(ev.address)} · ${esc(formatVnDatetime(ev.local_datetime))}</div>
+                          </div>
+                        `,
+                      )
+                      .join("")
+              }
+            </div>
+
+            <!-- Arch Photo Block -->
+            <div class="ed-wb-section" data-ed-block="arch">
+              <div class="ed-wb-heading">ẢNH VÒM (ARCH)</div>
+              ${renderPhotoPreviewBox("arch", "Ảnh vòm cặp đôi", selectedSlotKey === "arch", vo)}
+            </div>
+
+            <!-- Dress Code Block -->
+            <div class="ed-wb-section" data-ed-block="dress">
+              <div class="ed-wb-heading">DRESS CODE</div>
+              <p
+                class="ed-wb-body editor-clickable ${selectedSlotKey === "dress.copy" ? "is-selected" : ""}"
+                data-editor-slot="dress.copy"
+                data-ed-text-slot="dress.copy"
+                tabindex="0"
+                role="button"
+              >${esc(dressCopyText)}</p>
+              <div class="ed-wb-swatches">
+                <span class="ed-sw-ink"></span>
+                <span class="ed-sw-brown"></span>
+                <span class="ed-sw-sand"></span>
+              </div>
+            </div>
+
+            <!-- Album 4 Slots -->
+            <div class="ed-wb-section" data-ed-block="album">
+              <div class="ed-wb-heading">ALBUM CƯỚI (4 KHUNG)</div>
+              <div class="ed-wb-album-grid">
+                ${(["gallery-1", "gallery-2", "gallery-3", "gallery-4"] as ImageSlotKey[])
+                  .map((k, idx) => renderPhotoPreviewBox(k, `Ảnh album ${idx + 1}`, selectedSlotKey === k, vo))
+                  .join("")}
+              </div>
+            </div>
+
+            <!-- Footer -->
+            <div class="ed-wb-footer" data-ed-block="footer">
+              <strong>${esc(pairUpper)}</strong>
+              <p
+                class="ed-wb-body editor-clickable ${selectedSlotKey === "footer.copy" ? "is-selected" : ""}"
+                data-editor-slot="footer.copy"
+                data-ed-text-slot="footer.copy"
+                tabindex="0"
+                role="button"
+              >${esc(footerCopyText)}</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- RIGHT COLUMN: Property Inspector -->
+      <aside class="editor-col-right card">
+        <h3 class="ed-col-title">Thuộc tính vùng đang chọn</h3>
+        ${
+          !activeSlot
+            ? `
+              <div class="banner banner-info">
+                <strong>${esc(activeSection.label)}</strong>
+                <div style="margin-top:6px">${esc(activeSection.note ?? "Hãy chọn một vùng chữ hoặc khung ảnh ở bên trái hoặc bấm trực tiếp trên khung xem trước điện thoại.")}</div>
+              </div>
+              ${
+                activeSection.id === "calendar" || activeSection.id === "venue"
+                  ? `<button type="button" class="btn btn-navy w-full" id="btn-editor-goto-schedule">${icons.calendar()} <span>Mở tab Lịch cưới &amp; địa điểm</span></button>`
+                  : ""
+              }
+            `
+            : activeSlot.kind === "text"
+              ? renderTextInspector(activeSlot, draft, dis)
+              : renderImageInspector(activeSlot, detail, draft, dis, ctx.addingMedia)
+        }
+      </aside>
+    </div>
+  `;
+}
+
+function renderTextInspector(
+  slotDef: EditableSlotDefinition,
+  draft: EditorRenderContext["draft"],
+  dis: string,
+): string {
+  const key = slotDef.key as TextSlotKey;
+  const ov = draft.visualOverrides.textSlots[key] ?? {};
+  const textVal = getSlotTextValue(slotDef, draft);
+  const fontVal = ov.fontFamily ?? slotDef.defaultFont ?? "condensed";
+  const scaleVal = ov.fontSizeScale ?? 1;
+  const colorVal = ov.color ?? slotDef.defaultColor ?? "#252120";
+  const alignVal = ov.align ?? slotDef.defaultAlign ?? "center";
+  const offX = ov.offsetX ?? 0;
+  const offY = ov.offsetY ?? 0;
+
+  return `
+    <div class="ed-prop-badge">Vùng chữ · <span class="mono">${esc(key)}</span></div>
+    <div class="field">
+      <label for="ed-text-value">${esc(slotDef.label)}</label>
+      ${
+        slotDef.coreField === "story" || key === "dress.copy" || key === "footer.copy"
+          ? `<textarea id="ed-text-value" class="textarea" rows="3" maxlength="400" ${dis}>${esc(textVal)}</textarea>`
+          : `<input id="ed-text-value" class="input" type="text" maxlength="120" value="${esc(textVal)}" ${dis} />`
+      }
+      ${
+        slotDef.coreField
+          ? `<div class="muted" style="margin-top:4px">Đồng bộ 1 nguồn duy nhất với dữ liệu Core — sửa tại đây tự cập nhật toàn bộ thiệp.</div>`
+          : ""
+      }
+    </div>
+
+    <div class="field">
+      <label for="ed-font-family">Kiểu chữ (hỗ trợ đầy đủ dấu tiếng Việt)</label>
+      <select id="ed-font-family" class="select" ${dis}>
+        ${ALLOWED_EDITOR_FONTS.map(
+          (f) => `<option value="${f.value}" ${fontVal === f.value ? "selected" : ""}>${esc(f.label)}</option>`,
+        ).join("")}
+      </select>
+    </div>
+
+    <div class="field">
+      <label for="ed-font-scale">Cỡ chữ (${Math.round(scaleVal * 100)}% — giới hạn 75%–135%)</label>
+      <input id="ed-font-scale" type="range" min="0.75" max="1.35" step="0.05" value="${scaleVal}" class="ed-range" ${dis} />
+    </div>
+
+    <div class="field">
+      <label>Màu chữ (<span class="mono">${esc(colorVal)}</span>)</label>
+      <div class="ed-swatch-row">
+        ${ALLOWED_EDITOR_SWATCHES.map(
+          (hex) =>
+            `<button type="button" class="ed-swatch-btn ${colorVal.toUpperCase() === hex.toUpperCase() ? "active" : ""}" data-ed-color="${hex}" aria-label="Chọn màu ${hex}" ${dis}></button>`,
+        ).join("")}
+      </div>
+    </div>
+
+    <div class="field">
+      <label>Căn lề</label>
+      <div class="actions-row">
+        <button type="button" class="btn btn-sm ${alignVal === "left" ? "btn-navy" : ""}" data-ed-align="left" ${dis}>Trái</button>
+        <button type="button" class="btn btn-sm ${alignVal === "center" ? "btn-navy" : ""}" data-ed-align="center" ${dis}>Giữa</button>
+        <button type="button" class="btn btn-sm ${alignVal === "right" ? "btn-navy" : ""}" data-ed-align="right" ${dis}>Phải</button>
+      </div>
+    </div>
+
+    <div class="form-grid-2">
+      <div class="field">
+        <label for="ed-off-x">Dịch ngang (${offX}px)</label>
+        <input id="ed-off-x" type="range" min="-24" max="24" step="2" value="${offX}" class="ed-range" ${dis} />
+      </div>
+      <div class="field">
+        <label for="ed-off-y">Dịch dọc (${offY}px)</label>
+        <input id="ed-off-y" type="range" min="-24" max="24" step="2" value="${offY}" class="ed-range" ${dis} />
+      </div>
+    </div>
+
+    <button type="button" class="btn w-full" id="btn-editor-reset-slot" ${dis}>
+      Khôi phục vùng này
+    </button>
+  `;
+}
+
+function renderImageInspector(
+  slotDef: EditableSlotDefinition,
+  detail: WeddingDetailResponse,
+  draft: EditorRenderContext["draft"],
+  dis: string,
+  addingMedia: boolean,
+): string {
+  const key = slotDef.key as ImageSlotKey;
+  const ov = draft.visualOverrides.imageSlots[key] ?? {};
+  const currentUrl = ov.url ?? "";
+  const posX = ov.posX ?? 50;
+  const posY = ov.posY ?? 50;
+  const zoom = ov.zoom ?? 1;
+  const publicMedia = detail.media.filter((m) => m.visibility === "public");
+
+  return `
+    <div class="ed-prop-badge">Khung ảnh · <span class="mono">${esc(key)}</span></div>
+    <div class="field">
+      <label for="ed-img-select">Chọn từ kho ảnh của thiệp này (${publicMedia.length} ảnh)</label>
+      <select id="ed-img-select" class="select" ${dis}>
+        <option value="" ${currentUrl === "" ? "selected" : ""}>— Trống (không gắn ảnh) —</option>
+        ${publicMedia
+          .map(
+            (m) =>
+              `<option value="${esc(m.url)}" ${currentUrl === m.url ? "selected" : ""}>${esc(m.alt || m.object_key)}</option>`,
+          )
+          .join("")}
+      </select>
+    </div>
+
+    <div class="field">
+      <label for="ed-img-zoom">Phóng to / Crop (${zoom.toFixed(2)}× — không kéo méo)</label>
+      <input id="ed-img-zoom" type="range" min="1" max="2" step="0.05" value="${zoom}" class="ed-range" ${dis} />
+    </div>
+
+    <div class="form-grid-2">
+      <div class="field">
+        <label for="ed-img-posx">Điểm nhìn ngang (${posX}%)</label>
+        <input id="ed-img-posx" type="range" min="0" max="100" step="5" value="${posX}" class="ed-range" ${dis} />
+      </div>
+      <div class="field">
+        <label for="ed-img-posy">Điểm nhìn dọc (${posY}%)</label>
+        <input id="ed-img-posy" type="range" min="0" max="100" step="5" value="${posY}" class="ed-range" ${dis} />
+      </div>
+    </div>
+
+    <div class="actions-row" style="margin-bottom:14px">
+      <button type="button" class="btn btn-sm" id="btn-editor-clear-img" ${dis || !currentUrl ? "disabled" : ""}>Xóa ảnh khỏi khung</button>
+      <button type="button" class="btn btn-sm" id="btn-editor-reset-slot" ${dis}>Khôi phục khung</button>
+    </div>
+
+    <div class="ed-divider"></div>
+    <form id="editor-add-media-form">
+      <div class="field">
+        <label for="ed-new-media-url">Thêm ảnh mới vào kho thiệp (HTTPS)</label>
+        <input id="ed-new-media-url" class="input" type="url" required placeholder="https://..." ${dis} />
+      </div>
+      <div class="field">
+        <label for="ed-new-media-alt">Mô tả ảnh (alt)</label>
+        <input id="ed-new-media-alt" class="input" type="text" maxlength="160" placeholder="Ảnh cặp đôi..." ${dis} />
+      </div>
+      <button type="submit" class="btn btn-navy w-full" ${dis || addingMedia ? "disabled" : ""}>
+        ${addingMedia ? "Đang lưu ảnh..." : "Thêm vào kho & gắn vào khung này"}
+      </button>
+    </form>
+  `;
+}
+
+/**
+ * Applies live Visual Editor styles via CSSOM (100% CSP `style-src 'self'` safe, zero inline HTML style attributes).
+ */
+export function applyEditorPreviewStyles(overrides: VisualOverridesPayload): void {
+  // Color swatch buttons in inspector
+  document.querySelectorAll<HTMLElement>("[data-ed-color]").forEach((btn) => {
+    const hex = btn.dataset.edColor;
+    if (hex) btn.style.backgroundColor = hex;
+  });
+
+  // Text slots in phone preview
+  document.querySelectorAll<HTMLElement>("[data-ed-text-slot]").forEach((el) => {
+    const key = el.dataset.edTextSlot as TextSlotKey | undefined;
+    if (!key) return;
+    const ov = overrides.textSlots[key];
+    el.style.fontFamily = ov?.fontFamily ? FONT_CSS_MAP[ov.fontFamily] : "";
+    el.style.color = ov?.color ?? "";
+    el.style.textAlign = ov?.align ?? "";
+    const scale = ov?.fontSizeScale ?? 1;
+    const ox = ov?.offsetX ?? 0;
+    const oy = ov?.offsetY ?? 0;
+    if (scale !== 1 || ox !== 0 || oy !== 0) {
+      el.style.transform = `translate(${ox}px, ${oy}px) scale(${scale})`;
+    } else {
+      el.style.transform = "";
+    }
+  });
+
+  // Image slots in phone preview (object-fit: cover + focal point + zoom, zero distortion)
+  document.querySelectorAll<HTMLImageElement>("[data-ed-img-slot]").forEach((img) => {
+    const key = img.dataset.edImgSlot as ImageSlotKey | undefined;
+    if (!key) return;
+    const ov = overrides.imageSlots[key];
+    const px = ov?.posX ?? 50;
+    const py = ov?.posY ?? 50;
+    const zoom = ov?.zoom ?? 1;
+    img.style.objectPosition = `${px}% ${py}%`;
+    img.style.transform = zoom !== 1 ? `scale(${zoom})` : "";
+  });
+}

@@ -297,7 +297,7 @@ export const adminApi = {
       timezone?: string;
       templateId?: string;
       templateVersion?: string;
-      theme?: { accent?: string; background?: string };
+      theme?: Record<string, unknown>;
       draftContent?: {
         brideParents?: string;
         groomParents?: string;
@@ -312,6 +312,27 @@ export const adminApi = {
     return apiRequest(
       "PATCH",
       `/api/v1/admin/weddings/${encodeURIComponent(weddingId)}`,
+      payload,
+      { expectedSessionGen: opts?.expectedSessionGen, signal: opts?.signal },
+    );
+  },
+
+  async addMedia(
+    weddingId: string,
+    payload: {
+      objectKey: string;
+      url: string;
+      alt: string;
+      width?: number;
+      height?: number;
+      sortOrder?: number;
+      visibility?: "public" | "private";
+    },
+    opts?: { expectedSessionGen?: number; signal?: AbortSignal },
+  ): Promise<{ media: unknown }> {
+    return apiRequest(
+      "POST",
+      `/api/v1/admin/weddings/${encodeURIComponent(weddingId)}/media`,
       payload,
       { expectedSessionGen: opts?.expectedSessionGen, signal: opts?.signal },
     );

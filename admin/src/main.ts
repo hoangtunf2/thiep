@@ -37,6 +37,19 @@ import {
   validateTemplateLinkAction,
   type RegisteredTemplateEntry,
 } from "./template-registry";
+import {
+  EditorUndoStack,
+  clampNumber,
+  createEmptyVisualOverrides,
+  parseVisualOverridesFromTheme,
+  type EditorFontChoice,
+  type EditorHistorySnapshot,
+  type EditorTextAlign,
+  type ImageSlotKey,
+  type TextSlotKey,
+  type VisualOverridesPayload,
+} from "./editor-schema";
+import { applyEditorPreviewStyles, renderVisualEditorTab } from "./editor-view";
 import type {
   AdminUser,
   CsvCommitResponse,
@@ -52,7 +65,7 @@ import type {
   WishesResponse,
 } from "./types";
 
-type DetailTab = "couple" | "schedule" | "appearance" | "guests" | "expiry" | "responses";
+type DetailTab = "couple" | "schedule" | "appearance" | "editor" | "guests" | "expiry" | "responses";
 type ResponseSubTab = "attending" | "declined" | "maybe" | "wishes";
 
 interface CreateWeddingFormDraft {
@@ -83,6 +96,7 @@ interface EditWeddingDraft {
   accent: string;
   background: string;
   publicGuestbook: boolean;
+  visualOverrides: VisualOverridesPayload;
 }
 
 interface CreateUserFormDraft {
@@ -135,6 +149,12 @@ interface AppState {
   draftMutationVersion: number;
   savingDraft: boolean;
   publishingWedding: boolean;
+
+  // E1 Visual Editor UI state
+  editorSectionId: string;
+  editorSlotKey: TextSlotKey | ImageSlotKey | null;
+  editorPreviewWidth: 360 | 390 | 430;
+  editorAddingMedia: boolean;
 
   // Expiry tab live preview state
   extendDaysDraft: number;
@@ -221,6 +241,11 @@ function draftFromDetail(detail: WeddingDetailResponse): EditWeddingDraft {
     accent: typeof w.theme?.accent === "string" ? w.theme.accent : "#9F2B48",
     background: typeof w.theme?.background === "string" ? w.theme.background : "#FAF6F1",
     publicGuestbook: Boolean(w.draftContent?.publicGuestbook),
+    visualOverrides: parseVisualOverridesFromTheme(
+      w.theme,
+      w.templateId,
+      w.templateVersion || defaultVersionForTemplateId(w.templateId),
+    ),
   };
 }
 
@@ -274,6 +299,11 @@ function initialState(): AppState {
     savingDraft: false,
     publishingWedding: false,
 
+    editorSectionId: "hero",
+    editorSlotKey: "hero.groom",
+    editorPreviewWidth: 390,
+    editorAddingMedia: false,
+
     extendDaysDraft: 7,
     exactVnDatetimeDraft: "",
     confirmShortenChecked: false,
@@ -321,6 +351,7 @@ let dashboardReqGen = 0;
 let detailReqGen = 0;
 let tabReqGen = 0;
 let csvOpGen = 0;
+const editorUndoStack = new EditorUndoStack();
 let dashboardAbort: AbortController | null = null;
 let detailAbort: AbortController | null = null;
 let tabAbort: AbortController | null = null;
@@ -340,6 +371,7 @@ function abortAllInFlight(): void {
 
 function resetWeddingScopedState(): void {
   csvOpGen += 1;
+  editorUndoStack.clear();
   state.detail = null;
   state.detailError = null;
   state.editDraft = null;
@@ -347,6 +379,9 @@ function resetWeddingScopedState(): void {
   state.draftMutationVersion += 1;
   state.savingDraft = false;
   state.publishingWedding = false;
+  state.editorSectionId = "hero";
+  state.editorSlotKey = "hero.groom";
+  state.editorAddingMedia = false;
   state.extendDaysDraft = 7;
   state.exactVnDatetimeDraft = "";
   state.confirmShortenChecked = false;
@@ -2057,6 +2092,7 @@ function renderDetailView(): string {
       <button class="tab-btn ${state.detailTab === "couple" ? "active" : ""}" data-tab="couple">${icons.rings(15)} <span>Thông tin cặp đôi</span></button>
       <button class="tab-btn ${state.detailTab === "schedule" ? "active" : ""}" data-tab="schedule">${icons.calendar()} <span>Lịch cưới &amp; địa điểm</span></button>
       <button class="tab-btn ${state.detailTab === "appearance" ? "active" : ""}" data-tab="appearance">${icons.palette()} <span>Giao diện</span></button>
+      <button class="tab-btn ${state.detailTab === "editor" ? "active" : ""}" data-tab="editor">${icons.sparkles()} <span>Chỉnh sửa thiệp</span></button>
       <button class="tab-btn ${state.detailTab === "guests" ? "active" : ""}" data-tab="guests">${icons.users()} <span>Khách mời</span></button>
       <button class="tab-btn ${state.detailTab === "expiry" ? "active" : ""}" data-tab="expiry">${icons.clock()} <span>Thời hạn thiệp</span></button>
       <button class="tab-btn ${state.detailTab === "responses" ? "active" : ""}" data-tab="responses">${icons.heart()} <span>Phản hồi</span></button>
@@ -2069,7 +2105,21 @@ function renderDetailView(): string {
           ? renderScheduleTab(state.detail, locked, canWrite)
           : state.detailTab === "appearance"
             ? renderAppearanceTab(locked, canWrite)
-            : state.detailTab === "guests"
+            : state.detailTab === "editor"
+              ? renderVisualEditorTab({
+                  detail: state.detail,
+                  draft: state.editDraft,
+                  selectedSectionId: state.editorSectionId,
+                  selectedSlotKey: state.editorSlotKey,
+                  previewWidth: state.editorPreviewWidth,
+                  canUndo: editorUndoStack.canUndo(),
+                  canRedo: editorUndoStack.canRedo(),
+                  locked,
+                  canWrite,
+                  busy,
+                  addingMedia: state.editorAddingMedia,
+                })
+              : state.detailTab === "guests"
               ? renderGuestsTab(state.detail, locked, canWrite)
               : state.detailTab === "expiry"
                 ? renderExpiryTab(state.detail, locked, canWrite)
@@ -2166,6 +2216,9 @@ function render(): void {
   `;
 
   bindAppEvents();
+  if (state.view === "detail" && state.detailTab === "editor" && state.editDraft) {
+    applyEditorPreviewStyles(state.editDraft.visualOverrides);
+  }
 }
 
 /* =========================== EVENT BINDINGS =========================== */
@@ -2227,14 +2280,28 @@ async function saveCurrentWeddingDraft(opts?: {
     return { ok: false, savedDraftVersion: startDraftVersion, hasNewerEdits: false, abortedByContext: true };
   }
   const reqSessionGen = opts?.expectedSessionGen ?? sessionStore.getGeneration();
+  const tplId = d.templateId.trim();
+  const tplVer = d.templateVersion.trim() || defaultVersionForTemplateId(tplId);
+  const themePayload: Record<string, unknown> = {
+    accent: d.accent.trim(),
+    background: d.background.trim(),
+  };
+  if (tplId === "noir-editorial" && tplVer === "14.0") {
+    themePayload.visualOverrides = {
+      ...d.visualOverrides,
+      schemaVersion: 1,
+      templateId: tplId,
+      templateVersion: tplVer,
+    };
+  }
   const payload = {
     title: d.title.trim(),
     timezone: d.timezone.trim(),
     brideName: d.brideName.trim(),
     groomName: d.groomName.trim(),
-    templateId: d.templateId.trim(),
-    templateVersion: d.templateVersion.trim() || defaultVersionForTemplateId(d.templateId.trim()),
-    theme: { accent: d.accent.trim(), background: d.background.trim() },
+    templateId: tplId,
+    templateVersion: tplVer,
+    theme: themePayload,
     draftContent: {
       brideParents: d.brideParents.trim(),
       groomParents: d.groomParents.trim(),
@@ -3379,6 +3446,8 @@ function bindAppEvents(): void {
   });
 
   // Extra modals
+  bindVisualEditorEvents(wid, markDirty);
+
   document.getElementById("btn-close-preview")?.addEventListener("click", () => {
     state.previewDtoModal = null;
     render();
@@ -3392,6 +3461,325 @@ function bindAppEvents(): void {
       void copyTextSafe(state.revealedLinkModal.inviteUrl, "link mời");
     }
   });
+}
+
+function captureEditorSnapshot(): EditorHistorySnapshot | null {
+  if (!state.editDraft) return null;
+  return {
+    brideName: state.editDraft.brideName,
+    groomName: state.editDraft.groomName,
+    story: state.editDraft.story,
+    visualOverrides: structuredClone(state.editDraft.visualOverrides),
+  };
+}
+
+function applyEditorSnapshot(snap: EditorHistorySnapshot): void {
+  if (!state.editDraft) return;
+  state.editDraft.brideName = snap.brideName;
+  state.editDraft.groomName = snap.groomName;
+  state.editDraft.story = snap.story;
+  state.editDraft.visualOverrides = structuredClone(snap.visualOverrides);
+}
+
+function bindVisualEditorEvents(wid: string | null, markDirty: () => void): void {
+  if (state.view !== "detail" || state.detailTab !== "editor" || !state.editDraft || !wid) return;
+  const draft = state.editDraft;
+
+  const pushUndo = () => {
+    const snap = captureEditorSnapshot();
+    if (snap) editorUndoStack.push(snap);
+  };
+
+  // Viewport width switcher (360 / 390 / 430px)
+  document.querySelectorAll<HTMLElement>("[data-preview-width]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const w = Number(btn.dataset.previewWidth) as 360 | 390 | 430;
+      if (w === 360 || w === 390 || w === 430) {
+        state.editorPreviewWidth = w;
+        render();
+      }
+    });
+  });
+
+  // Left section selection
+  document.querySelectorAll<HTMLElement>("[data-editor-section]").forEach((btn) => {
+    if (btn.dataset.editorSlot) return;
+    btn.addEventListener("click", () => {
+      const secId = btn.dataset.editorSection!;
+      state.editorSectionId = secId;
+      state.editorSlotKey = null;
+      render();
+      const targetBlock = document.querySelector(`[data-ed-block="${secId}"]`);
+      targetBlock?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+  });
+
+  // Direct click on slot (left list OR phone preview canvas)
+  document.querySelectorAll<HTMLElement>("[data-editor-slot]").forEach((el) => {
+    el.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const slotKey = el.dataset.editorSlot as TextSlotKey | ImageSlotKey;
+      state.editorSlotKey = slotKey;
+      if (el.dataset.editorSection) {
+        state.editorSectionId = el.dataset.editorSection;
+      } else {
+        const block = el.closest<HTMLElement>("[data-ed-block]");
+        if (block?.dataset.edBlock) state.editorSectionId = block.dataset.edBlock;
+      }
+      render();
+    });
+  });
+
+  document.getElementById("btn-editor-goto-schedule")?.addEventListener("click", () => {
+    state.detailTab = "schedule";
+    render();
+  });
+
+  // Undo / Redo
+  document.getElementById("btn-editor-undo")?.addEventListener("click", () => {
+    const cur = captureEditorSnapshot();
+    if (!cur) return;
+    const prev = editorUndoStack.undo(cur);
+    if (!prev) return;
+    applyEditorSnapshot(prev);
+    markDirty();
+    render();
+  });
+
+  document.getElementById("btn-editor-redo")?.addEventListener("click", () => {
+    const cur = captureEditorSnapshot();
+    if (!cur) return;
+    const next = editorUndoStack.redo(cur);
+    if (!next) return;
+    applyEditorSnapshot(next);
+    markDirty();
+    render();
+  });
+
+  // Reset all visual overrides to template defaults
+  document.getElementById("btn-editor-reset-all")?.addEventListener("click", () => {
+    pushUndo();
+    draft.visualOverrides = createEmptyVisualOverrides(draft.templateId, draft.templateVersion);
+    markDirty();
+    showToast("ok", "Đã khôi phục toàn bộ kiểu chữ và khung ảnh về mặc định của mẫu.");
+    render();
+  });
+
+  const activeSlot = state.editorSlotKey;
+  if (!activeSlot) return;
+
+  const isImageSlot =
+    activeSlot === "hero" ||
+    activeSlot === "arch" ||
+    activeSlot.startsWith("gallery-");
+
+  // Reset single selected slot
+  document.getElementById("btn-editor-reset-slot")?.addEventListener("click", () => {
+    pushUndo();
+    if (isImageSlot) {
+      delete draft.visualOverrides.imageSlots[activeSlot as ImageSlotKey];
+    } else {
+      delete draft.visualOverrides.textSlots[activeSlot as TextSlotKey];
+    }
+    markDirty();
+    render();
+  });
+
+  if (!isImageSlot) {
+    const textKey = activeSlot as TextSlotKey;
+    const ensureTextSlot = () => {
+      if (!draft.visualOverrides.textSlots[textKey]) {
+        draft.visualOverrides.textSlots[textKey] = {};
+      }
+      return draft.visualOverrides.textSlots[textKey]!;
+    };
+
+    const textEl = document.getElementById("ed-text-value") as HTMLInputElement | HTMLTextAreaElement | null;
+    let textUndoPushed = false;
+    textEl?.addEventListener("input", () => {
+      if (!textUndoPushed) {
+        pushUndo();
+        textUndoPushed = true;
+      }
+      const val = textEl.value;
+      if (textKey === "hero.groom") {
+        draft.groomName = val;
+      } else if (textKey === "hero.bride") {
+        draft.brideName = val;
+      } else if (textKey === "names.story") {
+        draft.story = val;
+      } else {
+        ensureTextSlot().customText = val;
+      }
+      markDirty();
+      // Live update preview nodes without losing input focus
+      const groomUpper = (draft.groomName || "CHÚ RỂ").trim().toUpperCase();
+      const brideUpper = (draft.brideName || "CÔ DÂU").trim().toUpperCase();
+      const pairUpper = `${groomUpper} & ${brideUpper}`;
+      if (textKey === "hero.groom" || textKey === "hero.bride") {
+        const topEl = document.querySelector('[data-ed-text-slot="hero.groom"]');
+        const botEl = document.querySelector('[data-ed-text-slot="hero.bride"]');
+        const marq = document.querySelector(".ed-wb-marquee");
+        const oval = document.querySelector(".ed-wb-oval-couple");
+        const foot = document.querySelector(".ed-wb-footer strong");
+        if (topEl) topEl.textContent = groomUpper;
+        if (botEl) botEl.textContent = brideUpper;
+        if (marq) marq.textContent = `${pairUpper} · ${pairUpper}`;
+        if (oval) oval.textContent = pairUpper;
+        if (foot) foot.textContent = pairUpper;
+      } else {
+        const node = document.querySelector(`[data-ed-text-slot="${textKey}"]`);
+        if (node) node.textContent = val;
+      }
+    });
+
+    const fontSel = document.getElementById("ed-font-family") as HTMLSelectElement | null;
+    fontSel?.addEventListener("change", () => {
+      pushUndo();
+      ensureTextSlot().fontFamily = fontSel.value as EditorFontChoice;
+      markDirty();
+      render();
+    });
+
+    const scaleEl = document.getElementById("ed-font-scale") as HTMLInputElement | null;
+    scaleEl?.addEventListener("change", () => {
+      pushUndo();
+      ensureTextSlot().fontSizeScale = clampNumber(Number(scaleEl.value), 0.75, 1.35);
+      markDirty();
+      render();
+    });
+
+    document.querySelectorAll<HTMLElement>("[data-ed-color]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const hex = btn.dataset.edColor;
+        if (!hex) return;
+        pushUndo();
+        ensureTextSlot().color = hex;
+        markDirty();
+        render();
+      });
+    });
+
+    document.querySelectorAll<HTMLElement>("[data-ed-align]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const align = btn.dataset.edAlign as EditorTextAlign;
+        pushUndo();
+        ensureTextSlot().align = align;
+        markDirty();
+        render();
+      });
+    });
+
+    const offXEl = document.getElementById("ed-off-x") as HTMLInputElement | null;
+    offXEl?.addEventListener("change", () => {
+      pushUndo();
+      ensureTextSlot().offsetX = clampNumber(Number(offXEl.value), -24, 24);
+      markDirty();
+      render();
+    });
+
+    const offYEl = document.getElementById("ed-off-y") as HTMLInputElement | null;
+    offYEl?.addEventListener("change", () => {
+      pushUndo();
+      ensureTextSlot().offsetY = clampNumber(Number(offYEl.value), -24, 24);
+      markDirty();
+      render();
+    });
+  } else {
+    const imgKey = activeSlot as ImageSlotKey;
+    const ensureImgSlot = () => {
+      if (!draft.visualOverrides.imageSlots[imgKey]) {
+        draft.visualOverrides.imageSlots[imgKey] = { posX: 50, posY: 50, zoom: 1 };
+      }
+      return draft.visualOverrides.imageSlots[imgKey]!;
+    };
+
+    const imgSel = document.getElementById("ed-img-select") as HTMLSelectElement | null;
+    imgSel?.addEventListener("change", () => {
+      pushUndo();
+      const slot = ensureImgSlot();
+      slot.url = imgSel.value;
+      const found = state.detail?.media.find((m) => m.url === imgSel.value);
+      if (found) slot.alt = found.alt;
+      markDirty();
+      render();
+    });
+
+    const zoomEl = document.getElementById("ed-img-zoom") as HTMLInputElement | null;
+    zoomEl?.addEventListener("change", () => {
+      pushUndo();
+      ensureImgSlot().zoom = clampNumber(Number(zoomEl.value), 1, 2);
+      markDirty();
+      render();
+    });
+
+    const posXEl = document.getElementById("ed-img-posx") as HTMLInputElement | null;
+    posXEl?.addEventListener("change", () => {
+      pushUndo();
+      ensureImgSlot().posX = clampNumber(Number(posXEl.value), 0, 100);
+      markDirty();
+      render();
+    });
+
+    const posYEl = document.getElementById("ed-img-posy") as HTMLInputElement | null;
+    posYEl?.addEventListener("change", () => {
+      pushUndo();
+      ensureImgSlot().posY = clampNumber(Number(posYEl.value), 0, 100);
+      markDirty();
+      render();
+    });
+
+    document.getElementById("btn-editor-clear-img")?.addEventListener("click", () => {
+      pushUndo();
+      ensureImgSlot().url = "";
+      markDirty();
+      render();
+    });
+
+    document.getElementById("editor-add-media-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (state.editorAddingMedia) return;
+      const urlInput = (document.getElementById("ed-new-media-url") as HTMLInputElement).value.trim();
+      const altInput =
+        (document.getElementById("ed-new-media-alt") as HTMLInputElement).value.trim() ||
+        `Ảnh ${imgKey}`;
+      if (!urlInput.startsWith("https://")) {
+        showToast("err", "Chỉ chấp nhận đường dẫn ảnh HTTPS hợp lệ.");
+        return;
+      }
+      const reqSessionGen = sessionStore.getGeneration();
+      const targetWid = wid;
+      state.editorAddingMedia = true;
+      render();
+      try {
+        await adminApi.addMedia(
+          targetWid,
+          {
+            objectKey: `${imgKey}-${crypto.randomUUID().slice(0, 8)}`,
+            url: urlInput,
+            alt: altInput,
+            sortOrder: (state.detail?.media.length ?? 0) + 1,
+            visibility: "public",
+          },
+          { expectedSessionGen: reqSessionGen },
+        );
+        if (reqSessionGen !== sessionStore.getGeneration() || state.selectedWeddingId !== targetWid) return;
+        pushUndo();
+        const slot = ensureImgSlot();
+        slot.url = urlInput;
+        slot.alt = altInput;
+        markDirty();
+        state.editorAddingMedia = false;
+        showToast("ok", `Đã thêm ảnh vào kho thiệp và gắn vào khung ${imgKey}!`);
+        await openWeddingDetail(targetWid, "editor", { preserveDirtyDraft: true });
+      } catch (err) {
+        if (reqSessionGen !== sessionStore.getGeneration()) return;
+        state.editorAddingMedia = false;
+        showToast("err", formatApiErrorVi(err));
+        render();
+      }
+    });
+  }
 }
 
 render();

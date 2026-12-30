@@ -26,6 +26,12 @@ import {
   vnDatetimeLocalToIso,
 } from "../src/format";
 import {
+  EditorUndoStack,
+  WB05_V14_EDITABLE_SCHEMA,
+  createEmptyVisualOverrides,
+  getEditableSchemaForTemplate,
+} from "../src/editor-schema";
+import {
   DEFAULT_TEMPLATE_ID,
   DEFAULT_TEMPLATE_VERSION,
   REGISTERED_TEMPLATES,
@@ -999,5 +1005,85 @@ describe("Wedding Admin V1 — Round 1 Review Regressions (P0 & P1)", () => {
     );
     expect(bootstrapCode).not.toContain('createElement("base")');
     expect(bootstrapCode).not.toContain("createElement('base')");
+  });
+
+  it("E1 Visual Editor: undo/redo stack, explicit WB-05 schema slots, and explicit imageSlots with crop/zoom & cleared hero", () => {
+    const schema = getEditableSchemaForTemplate("noir-editorial", "14.0");
+    expect(schema).toBe(WB05_V14_EDITABLE_SCHEMA);
+    expect(getEditableSchemaForTemplate("ivory", "1")).toBeNull();
+
+    // Verify no venue image slot exists in schema & couple names bind to single Core fields
+    const allSlots = schema!.sections.flatMap((s) => s.slots);
+    expect(allSlots.some((s) => s.key === ("venue" as unknown))).toBe(false);
+    expect(allSlots.find((s) => s.key === "hero.groom")?.coreField).toBe("groomName");
+    expect(allSlots.find((s) => s.key === "hero.bride")?.coreField).toBe("brideName");
+
+    // Undo / Redo stack check
+    const stack = new EditorUndoStack();
+    const s0 = {
+      brideName: "Minh Anh",
+      groomName: "Hoàng Nam",
+      story: "Lời ngỏ 1",
+      visualOverrides: createEmptyVisualOverrides("noir-editorial", "14.0"),
+    };
+    stack.push(s0);
+    const s1 = {
+      ...s0,
+      groomName: "Quốc Bảo",
+      visualOverrides: {
+        ...createEmptyVisualOverrides("noir-editorial", "14.0"),
+        textSlots: { "hero.groom": { color: "#9F1239", fontSizeScale: 1.15 } },
+      },
+    };
+    expect(stack.canUndo()).toBe(true);
+    const undone = stack.undo(s1);
+    expect(undone?.groomName).toBe("Hoàng Nam");
+    expect(undone?.visualOverrides.textSlots["hero.groom"]).toBeUndefined();
+    expect(stack.canRedo()).toBe(true);
+    const redone = stack.redo(undone!);
+    expect(redone?.groomName).toBe("Quốc Bảo");
+    expect(redone?.visualOverrides.textSlots["hero.groom"]?.color).toBe("#9F1239");
+
+    // WB-05 live resolver explicit imageSlots (crop/zoom + explicit clear without demo fallback)
+    const resolverCode = fs.readFileSync(
+      path.resolve(process.cwd(), "../templates/public/templates/noir-editorial/14.0/wb05-live-resolver.js"),
+      "utf8",
+    );
+    const sandbox: Record<string, unknown> = { URL };
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(resolverCode, sandbox);
+    const planFn = sandbox.planWb05WeddingImages as (
+      images: Array<{ url: string; alt?: string }>,
+      slots?: Record<string, { url?: string; alt?: string; posX?: number; posY?: number; zoom?: number }>,
+    ) => {
+      heroImage: { url: string; posX: number; posY: number; zoom: number } | null;
+      archImage: { url: string; posX: number; posY: number; zoom: number } | null;
+      albumImages: Array<{ url: string }>;
+      venueImage: null;
+      dressImages: never[];
+    };
+
+    const withExplicit = planFn(
+      [{ url: "https://cdn.example.invalid/fallback.webp" }],
+      {
+        hero: { url: "https://cdn.example.invalid/custom-hero.webp", posX: 35, posY: 25, zoom: 1.4 },
+        arch: { url: "https://cdn.example.invalid/custom-arch.webp", posX: 60, posY: 40, zoom: 1.2 },
+      },
+    );
+    expect(withExplicit.heroImage).toMatchObject({
+      url: "https://cdn.example.invalid/custom-hero.webp",
+      posX: 35,
+      posY: 25,
+      zoom: 1.4,
+    });
+    expect(withExplicit.archImage?.url).toBe("https://cdn.example.invalid/custom-arch.webp");
+    expect(withExplicit.venueImage).toBeNull();
+
+    // Explicitly cleared hero -> null (no fallback to demo or images[0]!)
+    const clearedHero = planFn(
+      [{ url: "https://cdn.example.invalid/fallback.webp" }],
+      { hero: { url: "" } },
+    );
+    expect(clearedHero.heroImage).toBeNull();
   });
 });
