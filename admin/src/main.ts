@@ -50,6 +50,7 @@ import {
   type VisualOverridesPayload,
 } from "./editor-schema";
 import { applyEditorPreviewStyles, renderVisualEditorTab } from "./editor-view";
+import { prepareImageFileForUpload } from "./image-compress";
 import type {
   AdminUser,
   CsvCommitResponse,
@@ -356,7 +357,10 @@ let detailReqGen = 0;
 let tabReqGen = 0;
 let csvOpGen = 0;
 let editorUploadOpGen = 0;
+let mediaHydrateGen = 0;
 const editorUndoStack = new EditorUndoStack();
+const editorMediaBlobUrls = new Map<string, string>();
+let activeEditorPasteHandler: ((e: ClipboardEvent) => void) | null = null;
 let dashboardAbort: AbortController | null = null;
 let detailAbort: AbortController | null = null;
 let tabAbort: AbortController | null = null;
@@ -368,6 +372,58 @@ function clearEditorUploadPreview(): void {
   }
 }
 
+function clearEditorMediaBlobUrls(): void {
+  mediaHydrateGen += 1;
+  for (const url of editorMediaBlobUrls.values()) {
+    URL.revokeObjectURL(url);
+  }
+  editorMediaBlobUrls.clear();
+}
+
+function hydrateEditorMediaBlobs(detail: WeddingDetailResponse): void {
+  const targetWid = detail.wedding.id;
+  const reqSessionGen = sessionStore.getGeneration();
+  const hydrateGen = ++mediaHydrateGen;
+  const managed = detail.media.filter(
+    (m) =>
+      m.visibility === "public" &&
+      m.url.includes("/api/v1/public/media/") &&
+      !editorMediaBlobUrls.has(m.id),
+  );
+  if (managed.length === 0) return;
+
+  void Promise.all(
+    managed.map(async (m) => {
+      try {
+        const blob = await adminApi.fetchAdminMediaBlob(targetWid, m.id, {
+          expectedSessionGen: reqSessionGen,
+        });
+        if (
+          hydrateGen !== mediaHydrateGen ||
+          reqSessionGen !== sessionStore.getGeneration() ||
+          state.selectedWeddingId !== targetWid
+        ) {
+          return;
+        }
+        const existing = editorMediaBlobUrls.get(m.id);
+        if (existing) URL.revokeObjectURL(existing);
+        editorMediaBlobUrls.set(m.id, URL.createObjectURL(blob));
+      } catch {
+        // Ignore aborted or missing blob preview gracefully
+      }
+    }),
+  ).then(() => {
+    if (
+      hydrateGen === mediaHydrateGen &&
+      reqSessionGen === sessionStore.getGeneration() &&
+      state.selectedWeddingId === targetWid &&
+      state.detailTab === "editor"
+    ) {
+      render();
+    }
+  });
+}
+
 function abortAllInFlight(): void {
   dashboardReqGen += 1;
   detailReqGen += 1;
@@ -375,6 +431,7 @@ function abortAllInFlight(): void {
   csvOpGen += 1;
   editorUploadOpGen += 1;
   clearEditorUploadPreview();
+  clearEditorMediaBlobUrls();
   state.editorUploadingFile = false;
   dashboardAbort?.abort();
   detailAbort?.abort();
@@ -388,6 +445,7 @@ function resetWeddingScopedState(): void {
   csvOpGen += 1;
   editorUploadOpGen += 1;
   clearEditorUploadPreview();
+  clearEditorMediaBlobUrls();
   editorUndoStack.clear();
   state.detail = null;
   state.detailError = null;
@@ -571,6 +629,7 @@ async function openWeddingDetail(
     state.exactVnDatetimeDraft = isoToVnDatetimeLocal(detail.wedding.expiresAt);
     state.confirmShortenChecked = false;
     state.detailLoading = false;
+    hydrateEditorMediaBlobs(detail);
     render();
     await loadTabData(weddingId, tab);
   } catch (err) {
@@ -2138,6 +2197,7 @@ function renderDetailView(): string {
                   addingMedia: state.editorAddingMedia,
                   uploadingFile: state.editorUploadingFile,
                   uploadPreviewUrl: state.editorUploadPreviewUrl,
+                  mediaBlobUrlMap: editorMediaBlobUrls,
                 })
               : state.detailTab === "guests"
               ? renderGuestsTab(state.detail, locked, canWrite)
@@ -3502,7 +3562,12 @@ function applyEditorSnapshot(snap: EditorHistorySnapshot): void {
 }
 
 function bindVisualEditorEvents(wid: string | null, markDirty: () => void): void {
+  if (activeEditorPasteHandler) {
+    document.removeEventListener("paste", activeEditorPasteHandler);
+    activeEditorPasteHandler = null;
+  }
   if (state.view !== "detail" || state.detailTab !== "editor" || !state.editDraft || !wid) return;
+  if (state.detail) hydrateEditorMediaBlobs(state.detail);
   const draft = state.editDraft;
 
   const pushUndo = () => {
@@ -3709,7 +3774,13 @@ function bindVisualEditorEvents(wid: string | null, markDirty: () => void): void
     const imgKey = activeSlot as ImageSlotKey;
     const ensureImgSlot = () => {
       if (!draft.visualOverrides.imageSlots[imgKey]) {
-        draft.visualOverrides.imageSlots[imgKey] = { mode: "unset", posX: 50, posY: 50, zoom: 1 };
+        draft.visualOverrides.imageSlots[imgKey] = {
+          mode: "unset",
+          posX: 50,
+          posY: 50,
+          zoom: 1,
+          rotate: 0,
+        };
       }
       return draft.visualOverrides.imageSlots[imgKey]!;
     };
@@ -3722,11 +3793,12 @@ function bindVisualEditorEvents(wid: string | null, markDirty: () => void): void
       const posX = prev?.posX ?? 50;
       const posY = prev?.posY ?? 50;
       const zoom = prev?.zoom ?? 1;
+      const rotate = prev?.rotate ?? 0;
       if (val === "__default__") {
-        if (posX === 50 && posY === 50 && zoom === 1) {
+        if (posX === 50 && posY === 50 && zoom === 1 && rotate === 0) {
           delete draft.visualOverrides.imageSlots[imgKey];
         } else {
-          draft.visualOverrides.imageSlots[imgKey] = { mode: "unset", posX, posY, zoom };
+          draft.visualOverrides.imageSlots[imgKey] = { mode: "unset", posX, posY, zoom, rotate };
         }
       } else if (val === "__cleared__") {
         draft.visualOverrides.imageSlots[imgKey] = { mode: "cleared" };
@@ -3741,6 +3813,7 @@ function bindVisualEditorEvents(wid: string | null, markDirty: () => void): void
             posX,
             posY,
             zoom,
+            rotate,
           };
         }
       }
@@ -3772,6 +3845,97 @@ function bindVisualEditorEvents(wid: string | null, markDirty: () => void): void
       render();
     });
 
+    const rotateEl = document.getElementById("ed-img-rotate") as HTMLInputElement | null;
+    rotateEl?.addEventListener("change", () => {
+      pushUndo();
+      ensureImgSlot().rotate = clampNumber(Number(rotateEl.value), -180, 180);
+      markDirty();
+      render();
+    });
+
+    document.querySelectorAll<HTMLElement>("[data-ed-rotate]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const deg = Number(btn.dataset.edRotate);
+        if (!Number.isFinite(deg)) return;
+        pushUndo();
+        if (deg === 0) {
+          ensureImgSlot().rotate = 0;
+        } else {
+          const cur = ensureImgSlot().rotate ?? 0;
+          let next = cur + deg;
+          if (next > 180) next -= 360;
+          if (next < -180) next += 360;
+          ensureImgSlot().rotate = clampNumber(next, -180, 180);
+        }
+        markDirty();
+        render();
+      });
+    });
+
+    // Direct drag-to-pan inside the selected photo frame
+    const selectedPhotoBox = document.querySelector<HTMLElement>(
+      `#editor-phone-frame .ed-photo-box.is-selected[data-editor-slot="${imgKey}"]`,
+    );
+    const selectedImgEl = selectedPhotoBox?.querySelector<HTMLImageElement>("img");
+    if (selectedPhotoBox && selectedImgEl) {
+      let dragging = false;
+      let moved = false;
+      let startX = 0;
+      let startY = 0;
+      let startPosX = draft.visualOverrides.imageSlots[imgKey]?.posX ?? 50;
+      let startPosY = draft.visualOverrides.imageSlots[imgKey]?.posY ?? 50;
+      let curPosX = startPosX;
+      let curPosY = startPosY;
+
+      selectedPhotoBox.addEventListener("pointerdown", (ev) => {
+        if (ev.button !== 0) return;
+        dragging = true;
+        moved = false;
+        startX = ev.clientX;
+        startY = ev.clientY;
+        startPosX = draft.visualOverrides.imageSlots[imgKey]?.posX ?? 50;
+        startPosY = draft.visualOverrides.imageSlots[imgKey]?.posY ?? 50;
+        curPosX = startPosX;
+        curPosY = startPosY;
+        selectedPhotoBox.classList.add("is-dragging");
+        try {
+          selectedPhotoBox.setPointerCapture(ev.pointerId);
+        } catch {}
+      });
+
+      selectedPhotoBox.addEventListener("pointermove", (ev) => {
+        if (!dragging) return;
+        const rect = selectedPhotoBox.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        const dx = ev.clientX - startX;
+        const dy = ev.clientY - startY;
+        if (Math.abs(dx) > 3 || Math.abs(dy) > 3) moved = true;
+        curPosX = Math.round(clampNumber(startPosX - (dx / rect.width) * 100, 0, 100));
+        curPosY = Math.round(clampNumber(startPosY - (dy / rect.height) * 100, 0, 100));
+        selectedImgEl.style.objectPosition = `${curPosX}% ${curPosY}%`;
+      });
+
+      const finishDrag = (ev: PointerEvent) => {
+        if (!dragging) return;
+        dragging = false;
+        selectedPhotoBox.classList.remove("is-dragging");
+        try {
+          selectedPhotoBox.releasePointerCapture(ev.pointerId);
+        } catch {}
+        if (moved && (curPosX !== startPosX || curPosY !== startPosY)) {
+          pushUndo();
+          const slot = ensureImgSlot();
+          slot.posX = curPosX;
+          slot.posY = curPosY;
+          markDirty();
+          render();
+        }
+      };
+
+      selectedPhotoBox.addEventListener("pointerup", finishDrag);
+      selectedPhotoBox.addEventListener("pointercancel", finishDrag);
+    }
+
     document.getElementById("btn-editor-clear-img")?.addEventListener("click", () => {
       pushUndo();
       draft.visualOverrides.imageSlots[imgKey] = { mode: "cleared" };
@@ -3779,22 +3943,8 @@ function bindVisualEditorEvents(wid: string | null, markDirty: () => void): void
       render();
     });
 
-    const uploadInput = document.getElementById("ed-upload-file") as HTMLInputElement | null;
-    uploadInput?.addEventListener("change", async () => {
-      const file = uploadInput.files?.[0];
-      uploadInput.value = "";
-      if (!file || state.editorUploadingFile) return;
-
-      const allowedTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
-      if (!allowedTypes.has(file.type)) {
-        showToast("err", "Chỉ hỗ trợ ảnh JPG, PNG hoặc WebP.");
-        return;
-      }
-      if (file.size <= 0 || file.size > 512 * 1024) {
-        showToast("err", "Dung lượng ảnh vượt quá giới hạn 512 KB. Hãy nén nhẹ ảnh trước khi tải lên.");
-        return;
-      }
-
+    const uploadOrPasteImageFile = async (rawFile: File) => {
+      if (state.editorUploadingFile) return;
       const altEl = document.getElementById("ed-upload-alt") as HTMLInputElement | null;
       const altInput = altEl?.value.trim() || `Ảnh ${imgKey}`;
       const reqSessionGen = sessionStore.getGeneration();
@@ -3802,12 +3952,21 @@ function bindVisualEditorEvents(wid: string | null, markDirty: () => void): void
       const opGen = ++editorUploadOpGen;
 
       clearEditorUploadPreview();
-      state.editorUploadPreviewUrl = URL.createObjectURL(file);
+      state.editorUploadPreviewUrl = URL.createObjectURL(rawFile);
       state.editorUploadingFile = true;
       render();
 
       try {
-        const res = await adminApi.uploadMediaFile(targetWid, file, altInput, {
+        const prepared = await prepareImageFileForUpload(rawFile);
+        if (
+          opGen !== editorUploadOpGen ||
+          reqSessionGen !== sessionStore.getGeneration() ||
+          state.selectedWeddingId !== targetWid ||
+          !state.editDraft
+        ) {
+          return;
+        }
+        const res = await adminApi.uploadMediaFile(targetWid, prepared.file, altInput, {
           expectedSessionGen: reqSessionGen,
         });
         if (
@@ -3818,6 +3977,11 @@ function bindVisualEditorEvents(wid: string | null, markDirty: () => void): void
         ) {
           return;
         }
+        // Cache local preview blob URL immediately so editor displays draft image without waiting
+        const prevBlobUrl = editorMediaBlobUrls.get(res.media.id);
+        if (prevBlobUrl) URL.revokeObjectURL(prevBlobUrl);
+        editorMediaBlobUrls.set(res.media.id, URL.createObjectURL(prepared.file));
+
         pushUndo();
         state.editDraft.visualOverrides.imageSlots[imgKey] = {
           mode: "selected",
@@ -3827,20 +3991,51 @@ function bindVisualEditorEvents(wid: string | null, markDirty: () => void): void
           posX: 50,
           posY: 50,
           zoom: 1,
+          rotate: 0,
         };
         markDirty();
         clearEditorUploadPreview();
         state.editorUploadingFile = false;
-        showToast("ok", `Đã tải ảnh lên (${Math.ceil(res.byteSize / 1024)} KB) và gắn vào khung ${imgKey}!`);
+        const compressNote = prepared.compressed
+          ? ` (đã nén ${Math.ceil(prepared.originalBytes / 1024)} KB → ${Math.ceil(res.byteSize / 1024)} KB)`
+          : ` (${Math.ceil(res.byteSize / 1024)} KB)`;
+        showToast("ok", `Đã tải ảnh lên${compressNote} và gắn vào khung ${imgKey}!`);
         await openWeddingDetail(targetWid, "editor", { preserveDirtyDraft: true });
       } catch (err) {
         if (opGen !== editorUploadOpGen || reqSessionGen !== sessionStore.getGeneration()) return;
         clearEditorUploadPreview();
         state.editorUploadingFile = false;
-        showToast("err", formatApiErrorVi(err));
+        showToast("err", err instanceof Error ? err.message : formatApiErrorVi(err));
         render();
       }
+    };
+
+    const uploadInput = document.getElementById("ed-upload-file") as HTMLInputElement | null;
+    uploadInput?.addEventListener("change", async () => {
+      const file = uploadInput.files?.[0];
+      uploadInput.value = "";
+      if (!file) return;
+      await uploadOrPasteImageFile(file);
     });
+
+    // Clipboard paste support (Ctrl+V) when an image slot is selected
+    activeEditorPasteHandler = (ev: ClipboardEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+      const items = ev.clipboardData?.items;
+      if (!items) return;
+      for (const item of Array.from(items)) {
+        if (item.kind === "file" && item.type.startsWith("image/")) {
+          const pastedFile = item.getAsFile();
+          if (pastedFile) {
+            ev.preventDefault();
+            void uploadOrPasteImageFile(pastedFile);
+            break;
+          }
+        }
+      }
+    };
+    document.addEventListener("paste", activeEditorPasteHandler);
 
     document.getElementById("editor-add-media-form")?.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -3879,6 +4074,7 @@ function bindVisualEditorEvents(wid: string | null, markDirty: () => void): void
           posX: 50,
           posY: 50,
           zoom: 1,
+          rotate: 0,
         };
         markDirty();
         state.editorAddingMedia = false;

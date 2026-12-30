@@ -1847,3 +1847,24 @@ th {
   opacity: 0.55;
   pointer-events: none;
 }
+
+.ed-photo-box.is-selected {
+  cursor: grab;
+  touch-action: none;
+}
+
+.ed-photo-box.is-dragging {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.ed-paste-hint {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+  background: var(--surface-subtle);
+  border: 1px dashed var(--border-strong);
+  border-radius: 6px;
+  padding: 7px 9px;
+  margin-bottom: 12px;
+}

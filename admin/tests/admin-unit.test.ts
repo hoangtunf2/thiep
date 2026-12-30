@@ -32,6 +32,7 @@ import {
   getEditableSchemaForTemplate,
   resolveEffectiveImageSlots,
 } from "../src/editor-schema";
+import { fitDimensionsKeepingAspect } from "../src/image-compress";
 import {
   DEFAULT_TEMPLATE_ID,
   DEFAULT_TEMPLATE_VERSION,
@@ -1159,5 +1160,58 @@ describe("Wedding Admin V1 — Round 1 Review Regressions (P0 & P1)", () => {
 
     fetchSpy.mockRestore();
     sessionStore.clear();
+  });
+
+  it("E1 Vòng 3: 2 -> 1 -> 0 album transitions keep 1-image album visible (static), support rotate parity & preserve aspect ratio on compress", () => {
+    const resolverCode = fs.readFileSync(
+      path.resolve(process.cwd(), "../templates/public/templates/noir-editorial/14.0/wb05-live-resolver.js"),
+      "utf8",
+    );
+    const sandbox: Record<string, unknown> = { URL };
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(resolverCode, sandbox);
+    const planFn = sandbox.planWb05WeddingImages as (
+      images: Array<{ id?: string; url: string; alt?: string }>,
+      slots?: Record<string, { mode?: string; mediaId?: string; url?: string; posX?: number; posY?: number; zoom?: number; rotate?: number }>,
+    ) => {
+      heroImage: { url: string; rotate: number } | null;
+      albumImages: Array<{ url: string; rotate: number }>;
+    };
+
+    const twoImgs = [
+      { id: "m1", url: "https://cdn.example.invalid/1.webp", alt: "Ảnh 1" },
+      { id: "m2", url: "https://cdn.example.invalid/2.webp", alt: "Ảnh 2" },
+    ];
+
+    // 2 -> 1: clear gallery-1, rotate gallery-2 by 90deg -> albumImages has 1 image (NOT hidden!)
+    const oneLeftOv = {
+      "gallery-1": { mode: "cleared" as const },
+      "gallery-2": { mode: "unset" as const, rotate: 90, zoom: 1.2 },
+    };
+    const guest1 = planFn(twoImgs, oneLeftOv);
+    const editor1 = resolveEffectiveImageSlots(twoImgs, oneLeftOv);
+    expect(guest1.albumImages).toHaveLength(1);
+    expect(guest1.albumImages[0]?.url).toBe("https://cdn.example.invalid/2.webp");
+    expect(guest1.albumImages[0]?.rotate).toBe(90);
+    expect(editor1["gallery-1"].url).toBeNull();
+    expect(editor1["gallery-2"].url).toBe("https://cdn.example.invalid/2.webp");
+    expect(editor1["gallery-2"].rotate).toBe(90);
+
+    // 1 -> 0: clear gallery-2 as well -> albumImages has 0 images (now section hides)
+    const zeroLeftOv = {
+      "gallery-1": { mode: "cleared" as const },
+      "gallery-2": { mode: "cleared" as const },
+    };
+    const guest0 = planFn(twoImgs, zeroLeftOv);
+    expect(guest0.albumImages).toHaveLength(0);
+
+    // Verify wb05-live-resolver.js shows album section when albumImages.length >= 1 (static for 1, carousel for >= 2)
+    expect(resolverCode).toContain("plan.albumImages.length >= 1");
+    expect(resolverCode).toContain('albumSection.classList.toggle("is-single", isSingle)');
+
+    // Aspect-ratio-preserving compression sizing check
+    expect(fitDimensionsKeepingAspect(4000, 3000, 1600)).toEqual({ width: 1600, height: 1200 });
+    expect(fitDimensionsKeepingAspect(1200, 1600, 1000)).toEqual({ width: 750, height: 1000 });
+    expect(fitDimensionsKeepingAspect(800, 600, 1600)).toEqual({ width: 800, height: 600 });
   });
 });

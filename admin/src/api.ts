@@ -386,6 +386,41 @@ export const adminApi = {
     return data as { media: { id: string; url: string; alt: string }; contentType: string; byteSize: number };
   },
 
+  async fetchAdminMediaBlob(
+    weddingId: string,
+    mediaId: string,
+    opts?: { expectedSessionGen?: number; signal?: AbortSignal },
+  ): Promise<Blob> {
+    const boundGen = opts?.expectedSessionGen ?? sessionStore.getGeneration();
+    if (boundGen !== sessionStore.getGeneration()) {
+      throw new ApiError(0, "ABORTED", "Đã hủy tải ảnh xem trước.", undefined, false, true);
+    }
+    const token = sessionStore.getToken();
+    if (!token) {
+      throw new ApiError(401, "UNAUTHORIZED", "Chưa đăng nhập.");
+    }
+    let res: Response;
+    try {
+      res = await fetch(
+        `${getApiBaseUrl()}/api/v1/admin/weddings/${encodeURIComponent(weddingId)}/media/${encodeURIComponent(mediaId)}/blob`,
+        {
+          method: "GET",
+          headers: { Authorization: `Bearer ${token}` },
+          signal: opts?.signal,
+        },
+      );
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        throw new ApiError(0, "ABORTED", "Đã hủy tải ảnh xem trước.", undefined, false, true);
+      }
+      throw new ApiError(0, "NETWORK_ERROR", "Lỗi mạng khi tải ảnh xem trước.", undefined, true);
+    }
+    if (!res.ok) {
+      throw new ApiError(res.status, `HTTP_${res.status}`, `Không tải được ảnh xem trước (HTTP ${res.status})`);
+    }
+    return await res.blob();
+  },
+
   async upsertEvent(
     weddingId: string,
     payload: {

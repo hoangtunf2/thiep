@@ -8,6 +8,7 @@ import {
   createWeddingSchema,
   detectSafeImageContentType,
   sanitizePlainText,
+  stripImageMetadata,
   updateWeddingExpirySchema,
   updateWeddingSchema,
 } from "../security/validation";
@@ -635,6 +636,9 @@ export function createAdminWeddingRoutes() {
       );
     }
 
+    // Strip EXIF/GPS/XMP metadata server-side before saving to D1
+    const cleanBytes = stripImageMetadata(rawBytes, detectedMime);
+
     const rawAlt = typeof formData.get("alt") === "string" ? String(formData.get("alt")) : "";
     const alt = sanitizePlainText(rawAlt || fileEntry.name || "Ảnh cưới").slice(0, 160) || "Ảnh cưới";
     const mediaId = `med_${crypto.randomUUID()}`;
@@ -644,27 +648,40 @@ export function createAdminWeddingRoutes() {
     const nowIso = new Date().toISOString();
     const sortOrder = (existingCountRow?.cnt ?? 0) + 1;
 
+    // Atomic insert enforces BOTH expiry/purge guard AND max-30 public media cap under concurrent uploads
     const batchRes = await runAtomicBatch(c.env.DB, [
       c.env.DB.prepare(
         `INSERT INTO media_assets (id, wedding_id, object_key, url, width, height, alt, sort_order, visibility)
          SELECT ?, ?, ?, ?, NULL, NULL, ?, ?, 'public'
-         WHERE EXISTS (
-           SELECT 1 FROM weddings
-           WHERE id = ?
-             AND purged_at IS NULL
-             AND (expires_at IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', expires_at) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-         )`,
-      ).bind(mediaId, weddingId, objectKey, publicUrl, alt, sortOrder, weddingId),
+         WHERE (SELECT COUNT(*) FROM media_assets WHERE wedding_id = ? AND visibility = 'public') < 30
+           AND EXISTS (
+             SELECT 1 FROM weddings
+             WHERE id = ?
+               AND purged_at IS NULL
+               AND (expires_at IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', expires_at) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+           )`,
+      ).bind(mediaId, weddingId, objectKey, publicUrl, alt, sortOrder, weddingId, weddingId),
       c.env.DB.prepare(
         `INSERT INTO wedding_media_blobs (media_id, wedding_id, content_type, byte_size, data, created_at)
          SELECT ?, ?, ?, ?, ?, ?
          WHERE EXISTS (
            SELECT 1 FROM media_assets WHERE id = ? AND wedding_id = ?
          )`,
-      ).bind(mediaId, weddingId, detectedMime, rawBytes.byteLength, rawBytes, nowIso, mediaId, weddingId),
+      ).bind(mediaId, weddingId, detectedMime, cleanBytes.byteLength, cleanBytes, nowIso, mediaId, weddingId),
     ]);
 
     if ((batchRes[0]?.meta.changes ?? 0) === 0) {
+      const latestCount = await c.env.DB.prepare(
+        "SELECT COUNT(*) AS cnt FROM media_assets WHERE wedding_id = ? AND visibility = 'public'",
+      )
+        .bind(weddingId)
+        .first<{ cnt: number }>();
+      if ((latestCount?.cnt ?? 0) >= 30) {
+        return c.json(
+          { error: "VALIDATION_ERROR", message: "Maximum 30 public images per wedding reached" },
+          400,
+        );
+      }
       return c.json(
         { error: "WEDDING_EXPIRED", message: "Wedding expired or purged during upload" },
         410,
@@ -677,7 +694,53 @@ export function createAdminWeddingRoutes() {
       .bind(mediaId, weddingId)
       .first<MediaAssetRow>();
 
-    return c.json({ media: saved, contentType: detectedMime, byteSize: rawBytes.byteLength }, 201);
+    return c.json({ media: saved, contentType: detectedMime, byteSize: cleanBytes.byteLength }, 201);
+  });
+
+  // Authenticated admin draft media blob preview (requires valid Bearer session + wedding membership)
+  router.get("/:id/media/:mediaId/blob", async (c) => {
+    const admin = c.get("adminUser");
+    const weddingId = c.req.param("id");
+    const mediaId = c.req.param("mediaId");
+    const membership = await assertWeddingMembership(c.env.DB, admin, weddingId);
+    if (!membership) {
+      return c.json({ error: "FORBIDDEN", message: "Access denied" }, 403, {
+        "Cache-Control": "private, no-store",
+      });
+    }
+
+    const row = await c.env.DB.prepare(
+      `SELECT b.content_type, b.data
+       FROM wedding_media_blobs b
+       JOIN weddings w ON w.id = b.wedding_id
+       WHERE b.media_id = ?
+         AND b.wedding_id = ?
+         AND w.purged_at IS NULL`,
+    )
+      .bind(mediaId, weddingId)
+      .first<{ content_type: string; data: ArrayBuffer | number[] }>();
+
+    if (!row || !row.data) {
+      return c.json({ error: "NOT_FOUND", message: "Media not found" }, 404, {
+        "Cache-Control": "private, no-store",
+      });
+    }
+
+    const bytes =
+      row.data instanceof ArrayBuffer
+        ? new Uint8Array(row.data)
+        : new Uint8Array(row.data);
+
+    return new Response(bytes, {
+      status: 200,
+      headers: {
+        "Content-Type": row.content_type,
+        "X-Content-Type-Options": "nosniff",
+        "X-Robots-Tag": "noindex, nofollow",
+        "Referrer-Policy": "no-referrer",
+        "Cache-Control": "private, no-store",
+      },
+    });
   });
 
   // Authenticated admin draft preview (never uses real guest token)

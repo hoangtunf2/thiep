@@ -146,6 +146,144 @@ export function detectSafeImageContentType(
   return null;
 }
 
+/**
+ * Strips EXIF, GPS, XMP, and text metadata from JPEG, PNG, and WebP buffers before storage/publish.
+ * Preserves pixel data and color profile chunks cleanly with zero external native dependencies.
+ */
+export function stripImageMetadata(
+  bytes: Uint8Array,
+  contentType: "image/jpeg" | "image/png" | "image/webp",
+): Uint8Array {
+  if (contentType === "image/jpeg") {
+    return stripJpegMetadata(bytes);
+  }
+  if (contentType === "image/png") {
+    return stripPngMetadata(bytes);
+  }
+  return stripWebpMetadata(bytes);
+}
+
+function concatUint8Arrays(parts: Uint8Array[]): Uint8Array {
+  let total = 0;
+  for (const p of parts) total += p.byteLength;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const p of parts) {
+    out.set(p, offset);
+    offset += p.byteLength;
+  }
+  return out;
+}
+
+function stripJpegMetadata(bytes: Uint8Array): Uint8Array {
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return bytes;
+  const out: Uint8Array[] = [bytes.subarray(0, 2)]; // SOI
+  let pos = 2;
+  while (pos + 1 < bytes.length) {
+    if (bytes[pos] !== 0xff) {
+      out.push(bytes.subarray(pos));
+      break;
+    }
+    while (pos < bytes.length && bytes[pos] === 0xff) pos++;
+    if (pos >= bytes.length) break;
+    const marker = bytes[pos++]!;
+
+    // Standalone markers (RST0..7, SOI, EOI, TEM)
+    if (marker === 0xd9) {
+      out.push(new Uint8Array([0xff, 0xd9]));
+      break;
+    }
+    if ((marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) {
+      out.push(new Uint8Array([0xff, marker]));
+      continue;
+    }
+    // SOS (0xDA) -> entropy-coded image stream to end of file
+    if (marker === 0xda) {
+      out.push(new Uint8Array([0xff, 0xda]));
+      out.push(bytes.subarray(pos));
+      break;
+    }
+    if (pos + 2 > bytes.length) break;
+    const segLen = (bytes[pos]! << 8) | bytes[pos + 1]!;
+    if (segLen < 2 || pos + segLen > bytes.length) {
+      out.push(bytes.subarray(pos - 2));
+      break;
+    }
+    // Strip APP1..APP15 (EXIF, XMP, IPTC, GPS, etc.) and COM (0xFE); keep APP0 (0xE0 JFIF) and all decoding tables
+    const isMetadataMarker = (marker >= 0xe1 && marker <= 0xef) || marker === 0xfe;
+    if (!isMetadataMarker) {
+      out.push(new Uint8Array([0xff, marker]));
+      out.push(bytes.subarray(pos, pos + segLen));
+    }
+    pos += segLen;
+  }
+  return concatUint8Arrays(out);
+}
+
+function stripPngMetadata(bytes: Uint8Array): Uint8Array {
+  if (bytes.length < 16) return bytes;
+  const STRIP_TYPES = new Set(["eXIf", "tEXt", "zTXt", "iTXt", "tIME"]);
+  const out: Uint8Array[] = [bytes.subarray(0, 8)]; // 8-byte PNG signature
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let pos = 8;
+  while (pos + 12 <= bytes.length) {
+    const chunkLen = view.getUint32(pos, false);
+    const totalChunk = 12 + chunkLen;
+    if (pos + totalChunk > bytes.length) {
+      out.push(bytes.subarray(pos));
+      break;
+    }
+    const type = String.fromCharCode(
+      bytes[pos + 4]!,
+      bytes[pos + 5]!,
+      bytes[pos + 6]!,
+      bytes[pos + 7]!,
+    );
+    if (!STRIP_TYPES.has(type)) {
+      out.push(bytes.subarray(pos, pos + totalChunk));
+    }
+    pos += totalChunk;
+    if (type === "IEND") break;
+  }
+  return concatUint8Arrays(out);
+}
+
+function stripWebpMetadata(bytes: Uint8Array): Uint8Array {
+  if (bytes.length < 16) return bytes;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const chunks: Uint8Array[] = [];
+  let pos = 12;
+  while (pos + 8 <= bytes.length) {
+    const fourcc = String.fromCharCode(
+      bytes[pos]!,
+      bytes[pos + 1]!,
+      bytes[pos + 2]!,
+      bytes[pos + 3]!,
+    );
+    const chunkLen = view.getUint32(pos + 4, true);
+    const paddedLen = chunkLen + (chunkLen % 2);
+    if (pos + 8 + paddedLen > bytes.length) {
+      chunks.push(bytes.subarray(pos));
+      break;
+    }
+    if (fourcc !== "EXIF" && fourcc !== "XMP ") {
+      const slice = new Uint8Array(bytes.subarray(pos, pos + 8 + paddedLen));
+      if (fourcc === "VP8X" && slice.length >= 12) {
+        // Clear EXIF (bit 3 = 0x08) and XMP (bit 2 = 0x04) flags in VP8X header
+        slice[8] = slice[8]! & ~(0x08 | 0x04);
+      }
+      chunks.push(slice);
+    }
+    pos += 8 + paddedLen;
+  }
+  const body = concatUint8Arrays(chunks);
+  const header = new Uint8Array(12);
+  header.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
+  new DataView(header.buffer).setUint32(4, 4 + body.byteLength, true);
+  header.set([0x57, 0x45, 0x42, 0x50], 8); // WEBP
+  return concatUint8Arrays([header, body]);
+}
+
 const imageSlotOverrideSchema = z
   .object({
     mode: z.enum(["unset", "selected", "cleared"]).optional(),
@@ -161,6 +299,7 @@ const imageSlotOverrideSchema = z
     posX: z.number().min(0).max(100).optional(),
     posY: z.number().min(0).max(100).optional(),
     zoom: z.number().min(1).max(2).optional(),
+    rotate: z.number().min(-180).max(180).optional(),
   })
   .strict();
 

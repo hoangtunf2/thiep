@@ -192,6 +192,10 @@ async function main() {
   const seedMedia1 = await uploadSeedPng("seed-1.png", "Ảnh cưới 1");
   const seedMedia2 = await uploadSeedPng("seed-2.png", "Ảnh cưới 2");
 
+  // P1 Draft Media Protection live check: BEFORE publish, public endpoint MUST return 404 (no-store)!
+  const draftCheckRes = await fetch(seedMedia1.url);
+  assert(draftCheckRes.status === 404, `Draft media must return 404 before publish, got ${draftCheckRes.status}`);
+
   // Negative live check: P1 Media Membership rejects unregistered external URL with HTTP 400!
   const badPatchRes = await fetch(`${CORE_API}/api/v1/admin/weddings/${wedA}`, {
     method: "PATCH",
@@ -288,17 +292,23 @@ async function main() {
     const editorOverflow = await cdp.eval(`document.documentElement.scrollWidth > window.innerWidth + 2`);
     assert(!editorOverflow, "Visual Editor has horizontal overflow on 1440x900");
 
-    // P1 Preview Parity BEFORE any override: Editor phone preview MUST show seedMedia1 at hero/gallery-1 & seedMedia2 at arch/gallery-2!
+    // P1 Preview Parity BEFORE any override: Editor phone preview loads via authenticated admin blob (blob: URL) matching canonical seedMedia1/2!
+    await cdp.waitFor(
+      `Boolean(document.querySelector('[data-ed-img-slot="hero"]')?.getAttribute("src")?.startsWith("blob:"))`,
+      15000,
+    );
     const initialParity = await cdp.eval(`({
-      hero: document.querySelector('[data-ed-img-slot="hero"]')?.getAttribute("src"),
-      arch: document.querySelector('[data-ed-img-slot="arch"]')?.getAttribute("src"),
-      g1: document.querySelector('[data-ed-img-slot="gallery-1"]')?.getAttribute("src"),
-      g2: document.querySelector('[data-ed-img-slot="gallery-2"]')?.getAttribute("src"),
+      hero: document.querySelector('[data-ed-img-slot="hero"]')?.getAttribute("data-ed-canonical-src"),
+      arch: document.querySelector('[data-ed-img-slot="arch"]')?.getAttribute("data-ed-canonical-src"),
+      g1: document.querySelector('[data-ed-img-slot="gallery-1"]')?.getAttribute("data-ed-canonical-src"),
+      g2: document.querySelector('[data-ed-img-slot="gallery-2"]')?.getAttribute("data-ed-canonical-src"),
+      heroBlob: document.querySelector('[data-ed-img-slot="hero"]')?.getAttribute("src"),
     })`);
     assert(initialParity.hero === seedMedia1.url, `Hero parity mismatch: ${initialParity.hero}`);
     assert(initialParity.arch === seedMedia2.url, `Arch parity mismatch: ${initialParity.arch}`);
     assert(initialParity.g1 === seedMedia1.url, `gallery-1 parity mismatch: ${initialParity.g1}`);
     assert(initialParity.g2 === seedMedia2.url, `gallery-2 parity mismatch: ${initialParity.g2}`);
+    assert(initialParity.heroBlob && initialParity.heroBlob.startsWith("blob:"), "Admin draft preview must load via authenticated blob URL");
 
     // Upload a 3rd PNG file directly from computer via #ed-upload-file onto hero slot
     const localUploadFile = path.join(userDataDir, "hero-from-pc.png");
@@ -316,13 +326,13 @@ async function main() {
       files: [localUploadFile],
     });
     await cdp.waitFor(
-      `(() => { const s = document.querySelector('[data-ed-img-slot="hero"]')?.getAttribute("src"); return Boolean(s) && s !== ${JSON.stringify(seedMedia1.url)}; })()`,
+      `(() => { const s = document.querySelector('[data-ed-img-slot="hero"]')?.getAttribute("data-ed-canonical-src"); return Boolean(s) && s !== ${JSON.stringify(seedMedia1.url)}; })()`,
       15000,
     );
-    const uploadedHeroUrl = await cdp.eval(`document.querySelector('[data-ed-img-slot="hero"]')?.getAttribute("src")`);
+    const uploadedHeroUrl = await cdp.eval(`document.querySelector('[data-ed-img-slot="hero"]')?.getAttribute("data-ed-canonical-src")`);
     assert(uploadedHeroUrl && uploadedHeroUrl.includes("/api/v1/public/media/"), `Expected uploaded D1 public media URL, got ${uploadedHeroUrl}`);
 
-    // P1 Crop-only on gallery-1: change ONLY zoom=1.35 without picking URL -> gallery-1 keeps default AND gallery-2 stays intact!
+    // P1 Crop + Rotate on gallery-1: zoom=1.35 + rotate +90deg without picking URL -> gallery-1 keeps default AND gallery-2 stays intact!
     await cdp.eval(`document.querySelector('#editor-phone-frame [data-editor-slot="gallery-1"]').click()`);
     await cdp.waitFor(`Boolean(document.getElementById("ed-img-zoom"))`, 5000);
     await cdp.eval(`(() => {
@@ -330,15 +340,17 @@ async function main() {
       el.value = "1.35";
       el.dispatchEvent(new Event("change", { bubbles: true }));
     })()`);
+    await sleep(200);
+    await cdp.eval(`document.querySelector('[data-ed-rotate="90"]').click()`);
     await sleep(250);
     const afterCropEditor = await cdp.eval(`({
-      g1: document.querySelector('[data-ed-img-slot="gallery-1"]')?.getAttribute("src"),
-      g2: document.querySelector('[data-ed-img-slot="gallery-2"]')?.getAttribute("src"),
+      g1: document.querySelector('[data-ed-img-slot="gallery-1"]')?.getAttribute("data-ed-canonical-src"),
+      g2: document.querySelector('[data-ed-img-slot="gallery-2"]')?.getAttribute("data-ed-canonical-src"),
       g1Transform: document.querySelector('[data-ed-img-slot="gallery-1"]')?.style.transform,
     })`);
     assert(afterCropEditor.g1 === seedMedia1.url, "Crop-only must keep gallery-1 default image");
     assert(afterCropEditor.g2 === seedMedia2.url, "Crop-only on gallery-1 must preserve gallery-2");
-    assert(afterCropEditor.g1Transform === "scale(1.35)", `Expected scale(1.35), got ${afterCropEditor.g1Transform}`);
+    assert(afterCropEditor.g1Transform === "scale(1.35) rotate(90deg)", `Expected scale(1.35) rotate(90deg), got ${afterCropEditor.g1Transform}`);
 
     // Test viewport width switcher (360 -> 430 -> 390)
     await cdp.eval(`document.querySelector('[data-preview-width="360"]').click()`);
@@ -429,7 +441,7 @@ async function main() {
     assert(liveStyleCheck.heroLoaded, "Guest uploaded hero PNG must load cleanly (naturalWidth > 0)");
     assert(liveStyleCheck.albumCount === 3, `Expected 3 preserved album images after crop-only on gallery-1, got ${liveStyleCheck.albumCount}`);
     assert(liveStyleCheck.album0Src === seedMedia1.url, "Guest gallery-1 must keep seedMedia1");
-    assert(liveStyleCheck.album0Transform === "scale(1.35)", `Guest gallery-1 must apply scale(1.35), got ${liveStyleCheck.album0Transform}`);
+    assert(liveStyleCheck.album0Transform === "scale(1.35) rotate(90deg)", `Guest gallery-1 must apply scale(1.35) rotate(90deg), got ${liveStyleCheck.album0Transform}`);
     assert(liveStyleCheck.album1Src === seedMedia2.url, "Guest gallery-2 must keep seedMedia2");
     assert(liveStyleCheck.storage === 0, "Guest page must keep storage=0");
     await cdp.screenshot("02-wb05-with-overrides-390.png");

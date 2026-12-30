@@ -18,6 +18,21 @@ const TINY_PNG_BYTES = new Uint8Array([
   0x44, 0xae, 0x42, 0x60, 0x82,
 ]);
 
+// Minimal JPEG with an APP1 EXIF/GPS segment containing a secret GPS string to verify server-side metadata stripping
+function buildJpegWithExifGps(): Uint8Array {
+  const exifPayload = new TextEncoder().encode("Exif\0\0GPS_LAT_20.8449_LON_106.6881");
+  const segLen = 2 + exifPayload.byteLength;
+  const out = new Uint8Array(2 + 2 + segLen + 4 + 2);
+  let p = 0;
+  out[p++] = 0xff; out[p++] = 0xd8; // SOI
+  out[p++] = 0xff; out[p++] = 0xe1; // APP1 (EXIF)
+  out[p++] = (segLen >> 8) & 0xff; out[p++] = segLen & 0xff;
+  out.set(exifPayload, p); p += exifPayload.byteLength;
+  out[p++] = 0xff; out[p++] = 0xda; out[p++] = 0x00; out[p++] = 0x02; // SOS
+  out[p++] = 0xff; out[p++] = 0xd9; // EOI
+  return out;
+}
+
 async function bootstrapAndLogin(email: string, password: string) {
   const bRes = await exports.default.fetch(`${BASE}/api/v1/admin/auth/bootstrap`, {
     method: "POST",
@@ -117,7 +132,7 @@ describe("E1 Visual Editor — Media Membership, File Upload, Tenant Isolation &
     });
     expect(addPubB.status).toBe(201);
 
-    // Upload real PNG file from computer to Wedding A (Free Tier D1 blob storage)
+    // Upload real PNG & EXIF-bearing JPEG from computer to Wedding A (while DRAFT)
     const uploadForm = new FormData();
     uploadForm.append("file", new File([TINY_PNG_BYTES], "couple-upload.png", { type: "image/png" }));
     uploadForm.append("alt", "Ảnh tải từ máy");
@@ -136,11 +151,41 @@ describe("E1 Visual Editor — Media Membership, File Upload, Tenant Isolation &
     expect(uploaded.byteSize).toBe(TINY_PNG_BYTES.byteLength);
     expect(uploaded.media.url).toContain(`/api/v1/public/media/${wedA}/${uploaded.media.id}`);
 
-    // Public media endpoint serves uploaded PNG with nosniff header
-    const serveRes = await exports.default.fetch(uploaded.media.url);
-    expect(serveRes.status).toBe(200);
-    expect(serveRes.headers.get("Content-Type")).toBe("image/png");
-    expect(serveRes.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    // Upload JPEG with EXIF/GPS -> server MUST strip GPS/EXIF bytes before saving!
+    const exifForm = new FormData();
+    exifForm.append("file", new File([buildJpegWithExifGps()], "camera-gps.jpg", { type: "image/jpeg" }));
+    exifForm.append("alt", "Ảnh chụp có GPS");
+    const exifUploadRes = await exports.default.fetch(`${BASE}/api/v1/admin/weddings/${wedA}/media/upload`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${admin.token}` },
+      body: exifForm,
+    });
+    expect(exifUploadRes.status).toBe(201);
+    const exifUploaded = (await exifUploadRes.json()) as { media: { id: string; url: string } };
+
+    // P1 Draft Media Protection: BEFORE publish, public endpoint MUST return 404 (no-store)!
+    const draftPublicRes = await exports.default.fetch(uploaded.media.url);
+    expect(draftPublicRes.status).toBe(404);
+    expect(draftPublicRes.headers.get("Cache-Control")).toContain("no-store");
+
+    // Authenticated Admin draft blob preview: 401 unauth, 200 with valid Bearer + membership (private, no-store)
+    const unauthPreview = await exports.default.fetch(
+      `${BASE}/api/v1/admin/weddings/${wedA}/media/${exifUploaded.media.id}/blob`,
+    );
+    expect(unauthPreview.status).toBe(401);
+
+    const authPreview = await exports.default.fetch(
+      `${BASE}/api/v1/admin/weddings/${wedA}/media/${exifUploaded.media.id}/blob`,
+      { headers: { Authorization: `Bearer ${admin.token}` } },
+    );
+    expect(authPreview.status).toBe(200);
+    expect(authPreview.headers.get("Content-Type")).toBe("image/jpeg");
+    expect(authPreview.headers.get("Cache-Control")).toContain("no-store");
+    expect(authPreview.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    const strippedJpegBytes = new Uint8Array(await authPreview.arrayBuffer());
+    expect(strippedJpegBytes[0]).toBe(0xff);
+    expect(strippedJpegBytes[1]).toBe(0xd8);
+    expect(new TextDecoder().decode(strippedJpegBytes)).not.toContain("GPS_LAT_20.8449");
 
     // Reject fake/non-image upload (SVG disguised as PNG) & oversized (>512 KB) upload
     const badMimeForm = new FormData();
@@ -266,7 +311,25 @@ describe("E1 Visual Editor — Media Membership, File Upload, Tenant Isolation &
       expect(res.status).toBe(400);
     }
 
-    // Save valid visualOverrides on Wedding A using A's registered & uploaded public media + crop-only gallery-1
+    // Reject out-of-range rotate (> 180)
+    const badRotate = await exports.default.fetch(`${BASE}/api/v1/admin/weddings/${wedA}`, {
+      method: "PATCH",
+      headers: authHeaders,
+      body: JSON.stringify({
+        theme: {
+          visualOverrides: {
+            schemaVersion: 1,
+            templateId: "noir-editorial",
+            templateVersion: "14.0",
+            textSlots: {},
+            imageSlots: { hero: { mode: "unset", rotate: 270 } },
+          },
+        },
+      }),
+    });
+    expect(badRotate.status).toBe(400);
+
+    // Save valid visualOverrides on Wedding A using A's registered & uploaded public media + crop/rotate gallery-1
     const patchOk = await exports.default.fetch(`${BASE}/api/v1/admin/weddings/${wedA}`, {
       method: "PATCH",
       headers: authHeaders,
@@ -282,9 +345,9 @@ describe("E1 Visual Editor — Media Membership, File Upload, Tenant Isolation &
               "names.headline": { customText: "<b>HÂN HẠNH ĐÓN TIẾP</b>" },
             },
             imageSlots: {
-              hero: { mode: "selected", mediaId: pubAMediaId, posX: 40, posY: 30, zoom: 1.2 },
-              arch: { mode: "selected", mediaId: uploaded.media.id, posX: 50, posY: 50, zoom: 1 },
-              "gallery-1": { mode: "unset", posX: 30, posY: 40, zoom: 1.3 },
+              hero: { mode: "selected", mediaId: pubAMediaId, posX: 40, posY: 30, zoom: 1.2, rotate: -15 },
+              arch: { mode: "selected", mediaId: uploaded.media.id, posX: 50, posY: 50, zoom: 1, rotate: 90 },
+              "gallery-1": { mode: "unset", posX: 30, posY: 40, zoom: 1.3, rotate: 0 },
             },
           },
         },
@@ -298,12 +361,39 @@ describe("E1 Visual Editor — Media Membership, File Upload, Tenant Isolation &
     ).json()) as { wedding: { theme: Record<string, unknown> } };
     expect(detailB.wedding.theme.visualOverrides).toBeUndefined();
 
-    // Publish Wedding A -> public DTO contains sanitized visualOverrides with canonicalized media URLs
+    // Publish Wedding A -> public media endpoint NOW serves published image with Cache-Control: no-store!
     const pub1 = await exports.default.fetch(`${BASE}/api/v1/admin/weddings/${wedA}/publish`, {
       method: "POST",
       headers: authHeaders,
     });
     expect(pub1.status).toBe(200);
+
+    const servePublished = await exports.default.fetch(uploaded.media.url);
+    expect(servePublished.status).toBe(200);
+    expect(servePublished.headers.get("Content-Type")).toBe("image/png");
+    expect(servePublished.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(servePublished.headers.get("Cache-Control")).toBe("no-store");
+
+    // Upload a NEW draft image AFTER publish (without republishing) -> public endpoint MUST return 404!
+    const postPubForm = new FormData();
+    postPubForm.append("file", new File([TINY_PNG_BYTES], "draft-after-pub.png", { type: "image/png" }));
+    postPubForm.append("alt", "Ảnh nháp mới");
+    const postPubRes = await exports.default.fetch(`${BASE}/api/v1/admin/weddings/${wedA}/media/upload`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${admin.token}` },
+      body: postPubForm,
+    });
+    expect(postPubRes.status).toBe(201);
+    const postPubUploaded = (await postPubRes.json()) as { media: { id: string; url: string } };
+    expect((await exports.default.fetch(postPubUploaded.media.url)).status).toBe(404);
+    expect(
+      (
+        await exports.default.fetch(
+          `${BASE}/api/v1/admin/weddings/${wedA}/media/${postPubUploaded.media.id}/blob`,
+          { headers: { Authorization: `Bearer ${admin.token}` } },
+        )
+      ).status,
+    ).toBe(200);
 
     const resolve1 = (await (
       await exports.default.fetch(`${BASE}/api/v1/public/invitation/resolve`, {
@@ -366,14 +456,31 @@ describe("E1 Visual Editor — Media Membership, File Upload, Tenant Isolation &
       "#9F1239",
     );
 
-    // Expiry & Cron purge check: once expired, public media returns 404 and Cron purges wedding_media_blobs!
+    // Expiry -> 404; Extend (gia hạn) -> 200 again; Archive (revoked) -> 404; Expiry + Cron purge -> 404 & blobs deleted!
     await env.DB.prepare("UPDATE weddings SET expires_at = '2020-01-01T00:00:00Z' WHERE id = ?")
       .bind(wedA)
       .run();
 
     const serveExpired = await exports.default.fetch(uploaded.media.url);
     expect(serveExpired.status).toBe(404);
+    expect(serveExpired.headers.get("Cache-Control")).toContain("no-store");
 
+    // Simulate extend (gia hạn) -> active again -> 200!
+    await env.DB.prepare("UPDATE weddings SET expires_at = '2029-01-01T00:00:00Z' WHERE id = ?")
+      .bind(wedA)
+      .run();
+    expect((await exports.default.fetch(uploaded.media.url)).status).toBe(200);
+
+    // Archive (revoked) -> 404!
+    await env.DB.prepare("UPDATE weddings SET status = 'archived' WHERE id = ?")
+      .bind(wedA)
+      .run();
+    expect((await exports.default.fetch(uploaded.media.url)).status).toBe(404);
+
+    // Expire & run Cron cleanup -> wipes wedding_media_blobs!
+    await env.DB.prepare("UPDATE weddings SET status = 'published', expires_at = '2020-01-01T00:00:00Z' WHERE id = ?")
+      .bind(wedA)
+      .run();
     await runLifecycleCleanup(env.DB, { weddingId: wedA });
     const blobCountRow = await env.DB.prepare(
       "SELECT COUNT(*) AS cnt FROM wedding_media_blobs WHERE wedding_id = ?",

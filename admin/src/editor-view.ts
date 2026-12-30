@@ -35,6 +35,7 @@ export interface EditorRenderContext {
   addingMedia: boolean;
   uploadingFile: boolean;
   uploadPreviewUrl: string | null;
+  mediaBlobUrlMap: ReadonlyMap<string, string>;
 }
 
 const FONT_CSS_MAP: Record<EditorFontChoice, string> = {
@@ -75,29 +76,38 @@ function renderPhotoPreviewBox(
   label: string,
   selected: boolean,
   effectiveSlot: EffectiveImageSlotResult,
+  mediaBlobUrlMap: ReadonlyMap<string, string>,
 ): string {
-  const url =
+  const canonicalUrl =
     effectiveSlot.url &&
     (effectiveSlot.url.startsWith("https://") || effectiveSlot.url.startsWith("http://"))
       ? effectiveSlot.url
       : "";
+  const isManagedCoreMedia = canonicalUrl.includes("/api/v1/public/media/");
+  const displayUrl =
+    isManagedCoreMedia && effectiveSlot.mediaId
+      ? (mediaBlobUrlMap.get(effectiveSlot.mediaId) ?? "")
+      : canonicalUrl;
   const emptyHint =
     effectiveSlot.status === "cleared"
       ? "Đã ẩn ảnh khỏi khung này"
-      : "Chưa có ảnh công khai (không dùng ảnh demo)";
+      : isManagedCoreMedia && !displayUrl
+        ? "Đang tải ảnh xem trước..."
+        : "Chưa có ảnh công khai (không dùng ảnh demo)";
   return `
     <div
       class="ed-photo-box editor-clickable ${selected ? "is-selected" : ""}"
       data-editor-slot="${esc(slotKey)}"
       data-editor-kind="image"
       data-ed-slot-status="${esc(effectiveSlot.status)}"
+      data-ed-canonical-url="${esc(canonicalUrl)}"
       tabindex="0"
       role="button"
       aria-label="Chọn khung ảnh ${esc(label)}"
     >
       ${
-        url
-          ? `<img class="ed-photo-img" data-ed-img-slot="${esc(slotKey)}" src="${esc(url)}" alt="${esc(effectiveSlot.alt || label)}" />`
+        displayUrl
+          ? `<img class="ed-photo-img" data-ed-img-slot="${esc(slotKey)}" data-ed-canonical-src="${esc(canonicalUrl)}" src="${esc(displayUrl)}" alt="${esc(effectiveSlot.alt || label)}" draggable="false" />`
           : `<div class="ed-photo-empty"><span>${esc(slotKey)}</span><small>${esc(emptyHint)}</small></div>`
       }
     </div>
@@ -231,7 +241,7 @@ export function renderVisualEditorTab(ctx: EditorRenderContext): string {
                   tabindex="0"
                   role="button"
                 >${esc(groomUpper)}</div>
-                ${renderPhotoPreviewBox("hero", "Ảnh chính cặp đôi", selectedSlotKey === "hero", effectiveSlots.hero)}
+                ${renderPhotoPreviewBox("hero", "Ảnh chính cặp đôi", selectedSlotKey === "hero", effectiveSlots.hero, ctx.mediaBlobUrlMap)}
                 <div
                   class="ed-wb-name-bottom editor-clickable ${selectedSlotKey === "hero.bride" ? "is-selected" : ""}"
                   data-editor-slot="hero.bride"
@@ -287,7 +297,7 @@ export function renderVisualEditorTab(ctx: EditorRenderContext): string {
             <!-- Arch Photo Block -->
             <div class="ed-wb-section" data-ed-block="arch">
               <div class="ed-wb-heading">ẢNH VÒM (ARCH)</div>
-              ${renderPhotoPreviewBox("arch", "Ảnh vòm cặp đôi", selectedSlotKey === "arch", effectiveSlots.arch)}
+              ${renderPhotoPreviewBox("arch", "Ảnh vòm cặp đôi", selectedSlotKey === "arch", effectiveSlots.arch, ctx.mediaBlobUrlMap)}
             </div>
 
             <!-- Dress Code Block -->
@@ -312,7 +322,7 @@ export function renderVisualEditorTab(ctx: EditorRenderContext): string {
               <div class="ed-wb-heading">ALBUM CƯỚI (4 KHUNG)</div>
               <div class="ed-wb-album-grid">
                 ${(["gallery-1", "gallery-2", "gallery-3", "gallery-4"] as ImageSlotKey[])
-                  .map((k, idx) => renderPhotoPreviewBox(k, `Ảnh album ${idx + 1}`, selectedSlotKey === k, effectiveSlots[k]))
+                  .map((k, idx) => renderPhotoPreviewBox(k, `Ảnh album ${idx + 1}`, selectedSlotKey === k, effectiveSlots[k], ctx.mediaBlobUrlMap))
                   .join("")}
               </div>
             </div>
@@ -459,6 +469,7 @@ function renderImageInspector(
   const posX = effectiveSlot.posX;
   const posY = effectiveSlot.posY;
   const zoom = effectiveSlot.zoom;
+  const rotate = effectiveSlot.rotate;
   const publicMedia = detail.media.filter((m) => m.visibility === "public");
 
   const statusText =
@@ -503,6 +514,17 @@ function renderImageInspector(
         <input id="ed-img-posy" type="range" min="0" max="100" step="5" value="${posY}" class="ed-range" ${dis} />
       </div>
     </div>
+
+    <div class="field">
+      <label for="ed-img-rotate">Xoay ảnh (${rotate}° — giới hạn -180° đến 180°)</label>
+      <input id="ed-img-rotate" type="range" min="-180" max="180" step="5" value="${rotate}" class="ed-range" ${dis} />
+      <div class="actions-row" style="margin-top:6px">
+        <button type="button" class="btn btn-sm" data-ed-rotate="-90" ${dis}>↺ -90°</button>
+        <button type="button" class="btn btn-sm" data-ed-rotate="0" ${dis}>0°</button>
+        <button type="button" class="btn btn-sm" data-ed-rotate="90" ${dis}>↻ +90°</button>
+      </div>
+    </div>
+    <div class="ed-paste-hint">Mẹo: Kéo trực tiếp trong khung ảnh đang chọn để căn vị trí · Bấm <strong>Ctrl+V</strong> để dán ảnh từ clipboard · Ảnh &gt; 512 KB sẽ tự nén giữ đúng tỷ lệ.</div>
 
     <div class="actions-row" style="margin-bottom:14px">
       <button type="button" class="btn btn-sm" id="btn-editor-clear-img" ${dis || effectiveSlot.status === "cleared" || effectiveSlot.status === "empty" ? "disabled" : ""}>Xóa ảnh khỏi khung</button>
@@ -569,7 +591,7 @@ export function applyEditorPreviewStyles(overrides: VisualOverridesPayload): voi
     }
   });
 
-  // Image slots in phone preview (object-fit: cover + focal point + zoom, zero distortion)
+  // Image slots in phone preview (object-fit: cover + focal point + zoom + rotate, zero distortion)
   document.querySelectorAll<HTMLImageElement>("[data-ed-img-slot]").forEach((img) => {
     const key = img.dataset.edImgSlot as ImageSlotKey | undefined;
     if (!key) return;
@@ -577,7 +599,11 @@ export function applyEditorPreviewStyles(overrides: VisualOverridesPayload): voi
     const px = ov?.posX ?? 50;
     const py = ov?.posY ?? 50;
     const zoom = ov?.zoom ?? 1;
+    const rotate = ov?.rotate ?? 0;
     img.style.objectPosition = `${px}% ${py}%`;
-    img.style.transform = zoom !== 1 ? `scale(${zoom})` : "";
+    const parts: string[] = [];
+    if (zoom !== 1) parts.push(`scale(${zoom})`);
+    if (rotate !== 0) parts.push(`rotate(${rotate}deg)`);
+    img.style.transform = parts.join(" ");
   });
 }

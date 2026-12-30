@@ -134,6 +134,7 @@
       const posX = clampNum(raw?.posX ?? 50, 0, 100);
       const posY = clampNum(raw?.posY ?? 50, 0, 100);
       const zoom = clampNum(raw?.zoom ?? 1, 1, 2);
+      const rotate = clampNum(raw?.rotate ?? 0, -180, 180);
 
       if (raw && typeof raw === "object") {
         if (raw.mode === "cleared" || (raw.mode === undefined && raw.url === "")) {
@@ -148,6 +149,7 @@
               posX,
               posY,
               zoom,
+              rotate,
             };
           }
           // Foreign/unregistered URL is rejected — fall back safely to default (if any) or null
@@ -161,6 +163,7 @@
         posX,
         posY,
         zoom,
+        rotate,
       };
     };
 
@@ -269,9 +272,10 @@
     const applyImgCrop = (imgEl, spec) => {
       imgEl.style.objectFit = "cover";
       imgEl.style.objectPosition = `${spec.posX}% ${spec.posY}%`;
-      if (spec.zoom !== 1) {
-        imgEl.style.transform = `scale(${spec.zoom})`;
-      }
+      const parts = [];
+      if (spec.zoom !== 1) parts.push(`scale(${spec.zoom})`);
+      if (spec.rotate && spec.rotate !== 0) parts.push(`rotate(${spec.rotate}deg)`);
+      imgEl.style.transform = parts.join(" ");
     };
 
     // 1. Hero slot: real wedding-wide image OR keep neutral editorial placeholder (0 demo photos)
@@ -306,12 +310,20 @@
       }
     }
 
-    // 3. Album section: ONLY show when >= 2 real wedding-wide images exist; populate before album-carousel-v7.js runs
+    // 3. Album section: show when >= 1 real image exists (1 image renders static without carousel; hide ONLY when 0)
     const albumSection = document.getElementById("album-section");
     const albumTrack = document.getElementById("album-track");
+    const albumPrev = document.getElementById("album-prev");
+    const albumNext = document.getElementById("album-next");
+    const albumDots = document.getElementById("album-dots");
     if (albumSection && albumTrack) {
       while (albumTrack.firstChild) albumTrack.removeChild(albumTrack.firstChild);
-      if (plan.albumImages.length >= 2) {
+      if (plan.albumImages.length >= 1) {
+        const isSingle = plan.albumImages.length === 1;
+        albumSection.classList.toggle("is-single", isSingle);
+        if (albumPrev) albumPrev.hidden = isSingle;
+        if (albumNext) albumNext.hidden = isSingle;
+        if (albumDots) albumDots.hidden = isSingle;
         plan.albumImages.forEach((item, idx) => {
           const slide = document.createElement("div");
           slide.className = "photo";
@@ -328,6 +340,7 @@
         });
         albumSection.hidden = false;
       } else {
+        albumSection.classList.remove("is-single");
         albumSection.hidden = true;
       }
     }

@@ -15,7 +15,7 @@ const ADMIN_CSP = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self'",
-  "img-src 'self' data: https:",
+  "img-src 'self' data: blob: https:",
   "font-src 'self'",
   "connect-src 'self' https://wedding-core-preview.wedding-core.workers.dev http://127.0.0.1:8787 http://localhost:8787",
   "object-src 'none'",

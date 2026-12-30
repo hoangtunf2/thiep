@@ -38,6 +38,7 @@ export interface ImageSlotOverride {
   posX?: number;
   posY?: number;
   zoom?: number;
+  rotate?: number;
 }
 
 export interface EffectiveImageSlotResult {
@@ -49,6 +50,7 @@ export interface EffectiveImageSlotResult {
   posX: number;
   posY: number;
   zoom: number;
+  rotate: number;
 }
 
 export interface WeddingMediaSummary {
@@ -92,9 +94,10 @@ export function resolveEffectiveImageSlots(
     const posX = clampNumber(ov?.posX ?? 50, 0, 100);
     const posY = clampNumber(ov?.posY ?? 50, 0, 100);
     const zoom = clampNumber(ov?.zoom ?? 1, 1, 2);
+    const rotate = clampNumber(ov?.rotate ?? 0, -180, 180);
 
     if (ov?.mode === "cleared" || (ov?.mode === undefined && ov?.url === "")) {
-      out[key] = { key, status: "cleared", mediaId: null, url: null, alt: "", posX, posY, zoom };
+      out[key] = { key, status: "cleared", mediaId: null, url: null, alt: "", posX, posY, zoom, rotate };
       continue;
     }
 
@@ -113,6 +116,7 @@ export function resolveEffectiveImageSlots(
           posX,
           posY,
           zoom,
+          rotate,
         };
         continue;
       }
@@ -128,9 +132,10 @@ export function resolveEffectiveImageSlots(
         posX,
         posY,
         zoom,
+        rotate,
       };
     } else {
-      out[key] = { key, status: "empty", mediaId: null, url: null, alt: "", posX, posY, zoom };
+      out[key] = { key, status: "empty", mediaId: null, url: null, alt: "", posX, posY, zoom, rotate };
     }
   }
 

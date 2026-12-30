@@ -97,6 +97,7 @@ export async function validateAndCanonicalizeVisualOverridesMedia(
       if (typeof rawSlot.posX === "number") cropOnly.posX = rawSlot.posX;
       if (typeof rawSlot.posY === "number") cropOnly.posY = rawSlot.posY;
       if (typeof rawSlot.zoom === "number") cropOnly.zoom = rawSlot.zoom;
+      if (typeof rawSlot.rotate === "number") cropOnly.rotate = rawSlot.rotate;
       nextImageSlots[slotKey] = cropOnly;
       continue;
     }
@@ -141,6 +142,7 @@ export async function validateAndCanonicalizeVisualOverridesMedia(
     if (typeof rawSlot.posX === "number") canonical.posX = rawSlot.posX;
     if (typeof rawSlot.posY === "number") canonical.posY = rawSlot.posY;
     if (typeof rawSlot.zoom === "number") canonical.zoom = rawSlot.zoom;
+    if (typeof rawSlot.rotate === "number") canonical.rotate = rawSlot.rotate;
     nextImageSlots[slotKey] = canonical;
   }
 
@@ -194,6 +196,7 @@ export function buildValidatedWeddingSnapshot(
           if (typeof slot.posX === "number") cropOnly.posX = slot.posX;
           if (typeof slot.posY === "number") cropOnly.posY = slot.posY;
           if (typeof slot.zoom === "number") cropOnly.zoom = slot.zoom;
+          if (typeof slot.rotate === "number") cropOnly.rotate = slot.rotate;
           sanitizedSlots[k] = cropOnly;
           continue;
         }
@@ -211,6 +214,7 @@ export function buildValidatedWeddingSnapshot(
         if (typeof slot.posX === "number") cleanSlot.posX = slot.posX;
         if (typeof slot.posY === "number") cleanSlot.posY = slot.posY;
         if (typeof slot.zoom === "number") cleanSlot.zoom = slot.zoom;
+        if (typeof slot.rotate === "number") cleanSlot.rotate = slot.rotate;
         sanitizedSlots[k] = cleanSlot;
       }
       vo.imageSlots = sanitizedSlots;
