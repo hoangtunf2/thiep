@@ -38,7 +38,10 @@ import {
   applyExifOrientationTransform,
   computeOrientedDimensions,
   fitDimensionsKeepingAspect,
+  readImageExifOrientation,
   readJpegExifOrientation,
+  readPngExifOrientation,
+  readWebpExifOrientation,
 } from "../src/image-compress";
 import { MediaBlobHydrator } from "../src/media-hydrator";
 import {
@@ -1358,5 +1361,100 @@ describe("Wedding Admin V1 — Round 1 Review Regressions (P0 & P1)", () => {
     const rot90Drag = mapRotatedDragDelta(10, 0, 90);
     expect(Math.round(rot90Drag.dxLocal)).toBe(0);
     expect(Math.round(rot90Drag.dyLocal)).toBe(-10);
+  });
+
+  it("E1 Vòng 5 P2: parses EXIF orientation 1..8 for JPEG (>64 KiB APP15 before APP1), PNG (eXIf), and WebP (EXIF) + asymmetric red/blue pixel mapping", () => {
+    const makeTiffPayload = (orientation: number, littleEndian: boolean) => {
+      const tiff = new Uint8Array(26);
+      const view = new DataView(tiff.buffer);
+      if (littleEndian) {
+        tiff[0] = 0x49; tiff[1] = 0x49; // II
+      } else {
+        tiff[0] = 0x4d; tiff[1] = 0x4d; // MM
+      }
+      view.setUint16(2, 42, littleEndian);
+      view.setUint32(4, 8, littleEndian); // IFD0 offset
+      view.setUint16(8, 1, littleEndian); // 1 entry
+      view.setUint16(10, 0x0112, littleEndian); // Orientation
+      view.setUint16(12, 3, littleEndian); // SHORT
+      view.setUint32(14, 1, littleEndian); // count=1
+      view.setUint16(18, orientation, littleEndian);
+      return tiff;
+    };
+
+    // 1. JPEG with 65,530-byte APP15 segment BEFORE APP1 (total > 66 KiB — past old 64 KiB slice!)
+    const app15PayloadLen = 65500;
+    const app15SegLen = 2 + app15PayloadLen;
+    const tiff6 = makeTiffPayload(6, true);
+    const app1SegLen = 2 + 6 + tiff6.length;
+    const bigJpeg = new Uint8Array(2 + 2 + app15SegLen + 2 + app1SegLen + 2);
+    const jView = new DataView(bigJpeg.buffer);
+    let p = 0;
+    bigJpeg[p++] = 0xff; bigJpeg[p++] = 0xd8; // SOI
+    bigJpeg[p++] = 0xff; bigJpeg[p++] = 0xef; // APP15
+    jView.setUint16(p, app15SegLen, false); p += 2 + app15PayloadLen;
+    bigJpeg[p++] = 0xff; bigJpeg[p++] = 0xe1; // APP1 after 65 KiB!
+    jView.setUint16(p, app1SegLen, false); p += 2;
+    bigJpeg.set([0x45, 0x78, 0x69, 0x66, 0x00, 0x00], p); p += 6;
+    bigJpeg.set(tiff6, p); p += tiff6.length;
+    bigJpeg[p++] = 0xff; bigJpeg[p++] = 0xd9; // EOI
+    expect(bigJpeg.byteLength).toBeGreaterThan(65536);
+    expect(readImageExifOrientation(bigJpeg, "image/jpeg")).toBe(6);
+
+    // 2. PNG with eXIf chunk across all orientations 1..8 (II & MM)
+    const makePngWithExif = (orientation: number, littleEndian: boolean) => {
+      const tiff = makeTiffPayload(orientation, littleEndian);
+      const png = new Uint8Array(8 + (12 + tiff.length) + 12);
+      const v = new DataView(png.buffer);
+      png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+      v.setUint32(8, tiff.length, false);
+      png.set([0x65, 0x58, 0x49, 0x66], 12); // "eXIf"
+      png.set(tiff, 16);
+      const iendPos = 8 + 12 + tiff.length;
+      v.setUint32(iendPos, 0, false);
+      png.set([0x49, 0x45, 0x4e, 0x44], iendPos + 4); // "IEND"
+      return png;
+    };
+
+    // 3. WebP with EXIF chunk (both raw TIFF and "Exif\0\0" prefixed) across all orientations 1..8
+    const makeWebpWithExif = (orientation: number, withExifHeader: boolean) => {
+      const tiff = makeTiffPayload(orientation, true);
+      const payload = withExifHeader
+        ? new Uint8Array([0x45, 0x78, 0x69, 0x66, 0x00, 0x00, ...tiff])
+        : tiff;
+      const padded = payload.length + (payload.length % 2);
+      const webp = new Uint8Array(12 + 8 + padded);
+      const v = new DataView(webp.buffer);
+      webp.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
+      v.setUint32(4, 4 + 8 + padded, true);
+      webp.set([0x57, 0x45, 0x42, 0x50], 8); // WEBP
+      webp.set([0x45, 0x58, 0x49, 0x46], 12); // EXIF
+      v.setUint32(16, payload.length, true);
+      webp.set(payload, 20);
+      return webp;
+    };
+
+    for (let o = 1; o <= 8; o++) {
+      expect(readPngExifOrientation(makePngWithExif(o, true))).toBe(o);
+      expect(readImageExifOrientation(makePngWithExif(o, false), "image/png")).toBe(o);
+      expect(readWebpExifOrientation(makeWebpWithExif(o, false))).toBe(o);
+      expect(readImageExifOrientation(makeWebpWithExif(o, true), "image/webp")).toBe(o);
+    }
+
+    // 4. Asymmetric red/blue pixel mapping check for Orientation = 6 (90 CW) on raw 120x70 -> upright 70x120
+    let mat: [number, number, number, number, number, number] = [1, 0, 0, 1, 0, 0];
+    applyExifOrientationTransform(
+      { transform: (a, b, c, d, e, f) => { mat = [a, b, c, d, e, f]; } },
+      70,
+      120,
+      6,
+    );
+    const mapPt = (x: number, y: number) => ({
+      x: mat[0] * x + mat[2] * y + mat[4],
+      y: mat[1] * x + mat[3] * y + mat[5],
+    });
+    // Raw top-left (red: 0,0) -> upright top-right (70, 0); raw bottom-right (blue: 120,70) -> upright bottom-left (0, 120)
+    expect(mapPt(0, 0)).toEqual({ x: 70, y: 0 });
+    expect(mapPt(120, 70)).toEqual({ x: 0, y: 120 });
   });
 });

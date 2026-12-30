@@ -310,9 +310,54 @@ async function main() {
     assert(initialParity.g2 === seedMedia2.url, `gallery-2 parity mismatch: ${initialParity.g2}`);
     assert(initialParity.heroBlob && initialParity.heroBlob.startsWith("blob:"), "Admin draft preview must load via authenticated blob URL");
 
-    // Upload a 3rd PNG file directly from computer via #ed-upload-file onto hero slot
-    const localUploadFile = path.join(userDataDir, "hero-from-pc.png");
-    fs.writeFileSync(localUploadFile, tinyPng);
+    // Upload an asymmetric red/blue PNG (120x70 raw with eXIf orientation=6 + transparent alpha) via #ed-upload-file onto hero slot
+    // Verifies: client bakes orientation=6 -> 70x120 upright BEFORE server strips eXIf, alpha is preserved, and saved bytes match preview!
+    const localUploadFile = path.join(userDataDir, "hero-exif6-alpha.png");
+    const pngBase64 = await cdp.eval(`(async () => {
+      const c = document.createElement("canvas");
+      c.width = 120; c.height = 70;
+      const ctx = c.getContext("2d");
+      ctx.clearRect(0, 0, 120, 70);
+      ctx.fillStyle = "rgba(220, 38, 38, 1)"; // Red on raw left half (becomes upright top half after 90 CW)
+      ctx.fillRect(0, 0, 60, 70);
+      ctx.fillStyle = "rgba(37, 99, 235, 1)"; // Blue on raw right-top
+      ctx.fillRect(60, 0, 60, 35);
+      // Leave raw bottom-right (60..120, 35..70) transparent (alpha=0) to prove alpha preservation!
+      const blob = await new Promise((r) => c.toBlob(r, "image/png"));
+      const raw = new Uint8Array(await blob.arrayBuffer());
+      // Build eXIf chunk with Little-Endian TIFF orientation = 6
+      const tiff = new Uint8Array(26);
+      const tv = new DataView(tiff.buffer);
+      tiff[0] = 0x49; tiff[1] = 0x49;
+      tv.setUint16(2, 42, true);
+      tv.setUint32(4, 8, true);
+      tv.setUint16(8, 1, true);
+      tv.setUint16(10, 0x0112, true);
+      tv.setUint16(12, 3, true);
+      tv.setUint32(14, 1, true);
+      tv.setUint16(18, 6, true);
+      const chunk = new Uint8Array(12 + tiff.length);
+      const cv = new DataView(chunk.buffer);
+      cv.setUint32(0, tiff.length, false);
+      chunk.set([0x65, 0x58, 0x49, 0x66], 4); // "eXIf"
+      chunk.set(tiff, 8);
+      // Compute CRC32 over type + data
+      let crc = 0xffffffff;
+      for (let i = 4; i < 8 + tiff.length; i++) {
+        crc ^= chunk[i];
+        for (let b = 0; b < 8; b++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+      }
+      cv.setUint32(8 + tiff.length, (crc ^ 0xffffffff) >>> 0, false);
+      // Insert eXIf right after IHDR (8 + 25 = 33 bytes)
+      const out = new Uint8Array(raw.length + chunk.length);
+      out.set(raw.subarray(0, 33), 0);
+      out.set(chunk, 33);
+      out.set(raw.subarray(33), 33 + chunk.length);
+      let bin = "";
+      for (let i = 0; i < out.length; i++) bin += String.fromCharCode(out[i]);
+      return btoa(bin);
+    })()`);
+    fs.writeFileSync(localUploadFile, Buffer.from(pngBase64, "base64"));
     await cdp.eval(`document.querySelector('#editor-phone-frame [data-editor-slot="hero"]').click()`);
     await cdp.waitFor(`Boolean(document.getElementById("ed-upload-file"))`, 5000);
     const docNode = await cdp.send("DOM.getDocument", { depth: -1 });
@@ -326,11 +371,34 @@ async function main() {
       files: [localUploadFile],
     });
     await cdp.waitFor(
-      `(() => { const s = document.querySelector('[data-ed-img-slot="hero"]')?.getAttribute("data-ed-canonical-src"); return Boolean(s) && s !== ${JSON.stringify(seedMedia1.url)}; })()`,
+      `(() => { const el = document.querySelector('[data-ed-img-slot="hero"]'); const s = el?.getAttribute("data-ed-canonical-src"); return Boolean(s) && s !== ${JSON.stringify(seedMedia1.url)} && Boolean(el?.complete) && el.naturalWidth > 0; })()`,
       15000,
     );
-    const uploadedHeroUrl = await cdp.eval(`document.querySelector('[data-ed-img-slot="hero"]')?.getAttribute("data-ed-canonical-src")`);
+    const uploadedHeroCheck = await cdp.eval(`(() => {
+      const el = document.querySelector('[data-ed-img-slot="hero"]');
+      const c = document.createElement("canvas");
+      c.width = el.naturalWidth; c.height = el.naturalHeight;
+      const ctx = c.getContext("2d");
+      ctx.drawImage(el, 0, 0);
+      // Upright 70x120: top-center (35, 20) must be RED, bottom-right (55, 90) must be BLUE, bottom-left (15, 90) must be TRANSPARENT (alpha=0)!
+      const topRed = Array.from(ctx.getImageData(35, 20, 1, 1).data);
+      const botBlue = Array.from(ctx.getImageData(55, 90, 1, 1).data);
+      const botAlpha = Array.from(ctx.getImageData(15, 90, 1, 1).data);
+      return {
+        canonical: el.getAttribute("data-ed-canonical-src"),
+        w: el.naturalWidth,
+        h: el.naturalHeight,
+        topRed,
+        botBlue,
+        botAlpha,
+      };
+    })()`);
+    const uploadedHeroUrl = uploadedHeroCheck.canonical;
     assert(uploadedHeroUrl && uploadedHeroUrl.includes("/api/v1/public/media/"), `Expected uploaded D1 public media URL, got ${uploadedHeroUrl}`);
+    assert(uploadedHeroCheck.w === 70 && uploadedHeroCheck.h === 120, `Expected upright 70x120 after PNG eXIf=6 normalization, got ${uploadedHeroCheck.w}x${uploadedHeroCheck.h}`);
+    assert(uploadedHeroCheck.topRed[0] > 180 && uploadedHeroCheck.topRed[2] < 80, `Expected red at upright top (35,20), got ${uploadedHeroCheck.topRed}`);
+    assert(uploadedHeroCheck.botBlue[2] > 180 && uploadedHeroCheck.botBlue[0] < 80, `Expected blue at upright bottom-right (55,90), got ${uploadedHeroCheck.botBlue}`);
+    assert(uploadedHeroCheck.botAlpha[3] === 0, `Expected alpha=0 preserved at upright bottom-left (15,90), got ${uploadedHeroCheck.botAlpha}`);
 
     // P1 Crop + Rotate on gallery-1: zoom=1.35 + rotate +90deg without picking URL -> gallery-1 keeps default AND gallery-2 stays intact!
     await cdp.eval(`document.querySelector('#editor-phone-frame [data-editor-slot="gallery-1"]').click()`);
