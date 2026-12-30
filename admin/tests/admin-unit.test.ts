@@ -22,6 +22,12 @@ import {
   slugify,
   vnDatetimeLocalToIso,
 } from "../src/format";
+import {
+  REGISTERED_TEMPLATES,
+  TEMPLATES_PREVIEW_ORIGIN,
+  resolvePublishedTemplateSnapshot,
+  resolveRegisteredTemplateInput,
+} from "../src/template-registry";
 import type { WeddingListItem } from "../src/types";
 
 function makeWeddingItem(idx: number, lifecycleState: WeddingListItem["lifecycleState"] = "active"): WeddingListItem {
@@ -754,5 +760,66 @@ describe("Wedding Admin V1 — Round 1 Review Regressions (P0 & P1)", () => {
     expect(multiPageMetrics.pendingScopeNote).toContain("55 lượt");
     // Pagination MUST stay visible even though Page 1 has 0 "attending" rows!
     expect(shouldShowRsvpPagination(page1OnlyDeclined)).toBe(true);
+  });
+
+  it("T0 WB-05 Registry: accepts registered alias & official preview URL, rejects arbitrary URLs, and pins published V14 across alias removal & V15 registration", () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    // Accepts alias & canonical preview URL
+    const byAlias = resolveRegisteredTemplateInput("WB-05");
+    expect(byAlias.ok).toBe(true);
+    if (byAlias.ok) {
+      expect(byAlias.entry.id).toBe("noir-editorial");
+      expect(byAlias.entry.version).toBe("14.0");
+      expect(byAlias.entry.capabilities).toEqual({ rsvp: false, wishes: false });
+    }
+
+    const byUrl = resolveRegisteredTemplateInput(
+      `${TEMPLATES_PREVIEW_ORIGIN}/templates/noir-editorial/14.0/`,
+    );
+    expect(byUrl.ok).toBe(true);
+    if (byUrl.ok) {
+      expect(byUrl.matchedBy).toBe("preview_url");
+      expect(byUrl.entry.id).toBe("noir-editorial");
+      expect(byUrl.entry.version).toBe("14.0");
+    }
+
+    // Strictly rejects arbitrary external websites, http://, javascript:, unregistered paths (0 fetch calls!)
+    expect(resolveRegisteredTemplateInput("https://evil.example/templates/noir-editorial/14.0/").ok).toBe(false);
+    expect(resolveRegisteredTemplateInput("http://wedding-templates-preview.wedding-core.workers.dev/templates/noir-editorial/14.0/").ok).toBe(false);
+    expect(resolveRegisteredTemplateInput("javascript:alert(1)").ok).toBe(false);
+    expect(resolveRegisteredTemplateInput(`${TEMPLATES_PREVIEW_ORIGIN}/private/secret-review-path`).ok).toBe(false);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Deleting preview aliases does NOT break already-published noir-editorial@14.0 snapshot
+    const catalogNoAliases = REGISTERED_TEMPLATES.map((t) => ({
+      ...t,
+      allowedAliases: [],
+      canonicalPreviewUrl: "",
+    }));
+    const pinnedAfterAliasDelete = resolvePublishedTemplateSnapshot(
+      "noir-editorial",
+      "14.0",
+      catalogNoAliases,
+    );
+    expect(pinnedAfterAliasDelete?.id).toBe("noir-editorial");
+    expect(pinnedAfterAliasDelete?.version).toBe("14.0");
+
+    // Registering a future version (15.0) does NOT alter existing published 14.0 links
+    const baseWb05 = REGISTERED_TEMPLATES[0]!;
+    const catalogWithV15 = [
+      ...REGISTERED_TEMPLATES,
+      {
+        ...baseWb05,
+        version: "15.0",
+        name: "WB-05 · Noir Editorial (V15)",
+      },
+    ];
+    const pinnedV14 = resolvePublishedTemplateSnapshot("noir-editorial", "14.0", catalogWithV15);
+    const pinnedV15 = resolvePublishedTemplateSnapshot("noir-editorial", "15.0", catalogWithV15);
+    expect(pinnedV14?.version).toBe("14.0");
+    expect(pinnedV15?.version).toBe("15.0");
+
+    fetchSpy.mockRestore();
   });
 });

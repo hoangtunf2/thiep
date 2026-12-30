@@ -27,6 +27,12 @@ import {
   slugify,
   vnDatetimeLocalToIso,
 } from "./format";
+import {
+  REGISTERED_TEMPLATES,
+  defaultVersionForTemplateId,
+  resolveRegisteredTemplateInput,
+  type RegisteredTemplateEntry,
+} from "./template-registry";
 import type {
   AdminUser,
   CsvCommitResponse,
@@ -56,6 +62,7 @@ interface CreateWeddingFormDraft {
   story: string;
   timezone: string;
   templateId: string;
+  templateVersion: string;
   retentionDays: string;
 }
 
@@ -68,6 +75,7 @@ interface EditWeddingDraft {
   groomParents: string;
   story: string;
   templateId: string;
+  templateVersion: string;
   accent: string;
   background: string;
   publicGuestbook: boolean;
@@ -89,13 +97,19 @@ interface AppState {
   loginLoading: boolean;
   loginShowPassword: boolean;
 
-  view: "dashboard" | "detail" | "users";
+  view: "dashboard" | "detail" | "users" | "templates";
   weddings: WeddingListItem[];
   weddingsLoading: boolean;
   weddingsError: string | null;
   dashboardMetrics: DashboardMetricsResult;
   searchQuery: string;
   statusFilter: "all" | WeddingLifecycleState;
+
+  templateLinkInput: string;
+  templateLinkError: string | null;
+  resolvedTemplate: RegisteredTemplateEntry | null;
+  attachTargetWeddingId: string;
+  attachingTemplate: boolean;
 
   showCreateModal: boolean;
   createLoading: boolean;
@@ -172,6 +186,7 @@ function emptyCreateForm(): CreateWeddingFormDraft {
     story: "",
     timezone: "Asia/Ho_Chi_Minh",
     templateId: "ivory",
+    templateVersion: "1",
     retentionDays: "365",
   };
 }
@@ -198,6 +213,7 @@ function draftFromDetail(detail: WeddingDetailResponse): EditWeddingDraft {
     groomParents: w.draftContent?.groomParents ?? "",
     story: w.draftContent?.story ?? "",
     templateId: w.templateId,
+    templateVersion: w.templateVersion || defaultVersionForTemplateId(w.templateId),
     accent: typeof w.theme?.accent === "string" ? w.theme.accent : "#9F2B48",
     background: typeof w.theme?.background === "string" ? w.theme.background : "#FAF6F1",
     publicGuestbook: Boolean(w.draftContent?.publicGuestbook),
@@ -226,6 +242,12 @@ function initialState(): AppState {
     },
     searchQuery: "",
     statusFilter: "all",
+
+    templateLinkInput: "",
+    templateLinkError: null,
+    resolvedTemplate: null,
+    attachTargetWeddingId: "",
+    attachingTemplate: false,
 
     showCreateModal: false,
     createLoading: false,
@@ -669,6 +691,9 @@ function renderSidebar(): string {
         <button type="button" class="nav-item ${state.view === "detail" ? "active" : ""}" id="nav-side-weddings">
           ${icons.rings(16)} <span>Thiệp cưới</span>
         </button>
+        <button type="button" class="nav-item ${state.view === "templates" ? "active" : ""}" id="btn-nav-templates">
+          ${icons.palette()} <span>Liên kết mẫu thiệp</span>
+        </button>
         ${
           u.role === "studio_admin"
             ? `<button type="button" class="nav-item ${state.view === "users" ? "active" : ""}" id="btn-nav-users">
@@ -694,7 +719,12 @@ function renderSidebar(): string {
 function renderTopbar(): string {
   const u = state.user!;
   const isDetail = state.view === "detail" && state.detail;
-  const heading = state.view === "users" ? "Tạo tài khoản" : "Tổng quan";
+  const heading =
+    state.view === "users"
+      ? "Tạo tài khoản"
+      : state.view === "templates"
+        ? "Liên kết mẫu thiệp"
+        : "Tổng quan";
 
   return `
     <header class="topbar">
@@ -871,6 +901,128 @@ function renderDashboard(): string {
   `;
 }
 
+function renderTemplateLinkView(): string {
+  const canWrite = state.user?.role !== "couple_viewer";
+  const wb05 = REGISTERED_TEMPLATES.find((t) => t.id === "noir-editorial")!;
+  const editableWeddings = state.weddings.filter((w) => !isWeddingLockedForEdit(w.lifecycleState));
+  const resolved = state.resolvedTemplate;
+
+  return `
+    <div class="card">
+      <div class="toolbar">
+        <div>
+          <h2 style="margin:0">Liên kết mẫu thiệp đã đăng ký</h2>
+          <div class="muted" style="margin-top:4px">
+            Dán đường dẫn preview chính thức hoặc mã mẫu trong thư viện được phép. Hệ thống không nhận URL website tùy ý.
+          </div>
+        </div>
+        <button class="btn" id="btn-back-from-templates">${icons.arrowLeft()} <span>Về Tổng quan</span></button>
+      </div>
+
+      ${state.templateLinkError ? `<div class="banner banner-danger" role="alert">${esc(state.templateLinkError)}</div>` : ""}
+
+      <form id="template-link-form">
+        <div class="field">
+          <label for="tpl-link-input">URL preview mẫu thiệp hoặc mã mẫu *</label>
+          <input
+            id="tpl-link-input"
+            class="input"
+            type="text"
+            value="${esc(state.templateLinkInput)}"
+            placeholder="https://wedding-templates-preview.wedding-core.workers.dev/templates/noir-editorial/14.0/ hoặc WB-05"
+          />
+        </div>
+        <div class="actions-row">
+          <button type="submit" class="btn btn-primary" id="btn-resolve-tpl-link">Nhận diện mẫu</button>
+          <button type="button" class="btn" id="btn-fill-wb05-url">Dùng link mẫu WB-05 (V14)</button>
+        </div>
+      </form>
+    </div>
+
+    ${
+      resolved
+        ? `
+          <div class="card">
+            <div class="toolbar">
+              <div>
+                <h3 style="margin:0">${esc(resolved.name)}</h3>
+                <div class="muted" style="margin-top:4px">
+                  Mã mẫu: <strong>${esc(resolved.code)}</strong> · ID: <span class="mono">${esc(resolved.id)}</span> · Phiên bản cố định: <strong>${esc(resolved.version)}</strong>
+                </div>
+              </div>
+              <span class="badge badge-active">Đã xác thực</span>
+            </div>
+            <p class="muted" style="margin-top:0">${esc(resolved.description)}</p>
+            <div class="actions-row" style="margin-bottom:16px">
+              ${
+                resolved.canonicalPreviewUrl
+                  ? `<a class="btn" href="${esc(resolved.canonicalPreviewUrl)}" target="_blank" rel="noopener noreferrer">${icons.eye()} <span>Mở trang mẫu (tab mới)</span></a>`
+                  : ""
+              }
+              ${
+                canWrite
+                  ? `<button type="button" class="btn btn-primary" id="btn-create-with-tpl">${icons.plus()} <span>Tạo thiệp mới với mẫu này</span></button>`
+                  : ""
+              }
+            </div>
+
+            ${
+              canWrite && editableWeddings.length > 0
+                ? `
+                  <div style="border-top:1px solid var(--border);padding-top:14px">
+                    <div class="field" style="margin-bottom:10px">
+                      <label for="tpl-attach-wedding-select">Hoặc gắn mẫu này vào thiệp đang chỉnh sửa</label>
+                      <div class="actions-row">
+                        <select id="tpl-attach-wedding-select" class="select" style="max-width:420px">
+                          ${editableWeddings
+                            .map(
+                              (w) =>
+                                `<option value="${esc(w.id)}" ${state.attachTargetWeddingId === w.id ? "selected" : ""}>${esc(w.brideName)} &amp; ${esc(w.groomName)} — ${esc(w.title)}</option>`,
+                            )
+                            .join("")}
+                        </select>
+                        <button type="button" class="btn btn-navy" id="btn-attach-tpl-wedding" ${state.attachingTemplate ? "disabled" : ""}>
+                          ${state.attachingTemplate ? "Đang gắn mẫu..." : "Gắn vào thiệp đã chọn"}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                `
+                : ""
+            }
+          </div>
+        `
+        : ""
+    }
+
+    <div class="card">
+      <h3>Thư viện mẫu đã đăng ký</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Mẫu thiệp</th>
+              <th>Mã / ID</th>
+              <th>Phiên bản</th>
+              <th>URL preview được phép</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>${esc(wb05.name)}</strong></td>
+              <td><span class="mono">${esc(wb05.id)}</span></td>
+              <td><strong>${esc(wb05.version)}</strong></td>
+              <td>
+                <a href="${esc(wb05.canonicalPreviewUrl)}" target="_blank" rel="noopener noreferrer">${esc(wb05.canonicalPreviewUrl)}</a>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
 function renderUsersView(): string {
   if (state.user?.role !== "studio_admin") {
     return `
@@ -1004,6 +1156,7 @@ function renderCreateModal(): string {
               </div>
             </div>
             <input id="cw-template" type="hidden" value="${esc(f.templateId)}" />
+            <input id="cw-template-version" type="hidden" value="${esc(f.templateVersion)}" />
           </details>
           <div class="actions-row" style="justify-content:flex-end;margin-top:14px">
             <button type="button" class="btn" id="btn-cancel-create" ${dis}>Hủy</button>
@@ -1173,10 +1326,12 @@ function renderAppearanceTab(locked: boolean, canWrite: boolean): string {
           <div class="field">
             <label for="ap-template">Phong cách mẫu thiệp</label>
             <select id="ap-template" class="select" ${dis}>
+              <option value="noir-editorial" ${d.templateId === "noir-editorial" ? "selected" : ""}>WB-05 · Noir Editorial (V14)</option>
               <option value="ivory" ${d.templateId === "ivory" ? "selected" : ""}>Ngà cổ điển (Ivory)</option>
               <option value="minimal" ${d.templateId === "minimal" ? "selected" : ""}>Tối giản hiện đại</option>
               <option value="floral" ${d.templateId === "floral" ? "selected" : ""}>Hoa lãng mạn</option>
             </select>
+            <div class="muted" style="margin-top:4px">Phiên bản cố định khi phát hành: <strong>${esc(d.templateVersion)}</strong></div>
           </div>
           <div class="field">
             <label for="ap-accent">Màu chủ đạo</label>
@@ -1977,7 +2132,9 @@ function render(): void {
               ? renderDashboard()
               : state.view === "users"
                 ? renderUsersView()
-                : renderDetailView()
+                : state.view === "templates"
+                  ? renderTemplateLinkView()
+                  : renderDetailView()
           }
         </main>
       </div>
@@ -2055,6 +2212,7 @@ async function saveCurrentWeddingDraft(opts?: {
     brideName: d.brideName.trim(),
     groomName: d.groomName.trim(),
     templateId: d.templateId.trim(),
+    templateVersion: d.templateVersion.trim() || defaultVersionForTemplateId(d.templateId.trim()),
     theme: { accent: d.accent.trim(), background: d.background.trim() },
     draftContent: {
       brideParents: d.brideParents.trim(),
@@ -2145,6 +2303,96 @@ function bindAppEvents(): void {
     state.userCreateSuccess = null;
     render();
   };
+  document.getElementById("btn-nav-templates")?.addEventListener("click", () => {
+    if (!confirmLeaveIfUnsaved()) return;
+    detailAbort?.abort();
+    tabAbort?.abort();
+    state.view = "templates";
+    if (!state.attachTargetWeddingId) {
+      const firstEditable = state.weddings.find((w) => !isWeddingLockedForEdit(w.lifecycleState));
+      if (firstEditable) state.attachTargetWeddingId = firstEditable.id;
+    }
+    render();
+  });
+  document.getElementById("btn-back-from-templates")?.addEventListener("click", goDashboard);
+
+  const tplInput = document.getElementById("tpl-link-input") as HTMLInputElement | null;
+  tplInput?.addEventListener("input", () => {
+    state.templateLinkInput = tplInput.value;
+    state.templateLinkError = null;
+  });
+
+  document.getElementById("btn-fill-wb05-url")?.addEventListener("click", () => {
+    const wb05 = REGISTERED_TEMPLATES.find((t) => t.id === "noir-editorial")!;
+    state.templateLinkInput = wb05.canonicalPreviewUrl;
+    state.templateLinkError = null;
+    state.resolvedTemplate = wb05;
+    render();
+  });
+
+  document.getElementById("template-link-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const res = resolveRegisteredTemplateInput(state.templateLinkInput);
+    if (!res.ok) {
+      state.resolvedTemplate = null;
+      state.templateLinkError = res.reason;
+      render();
+      return;
+    }
+    state.templateLinkError = null;
+    state.resolvedTemplate = res.entry;
+    if (!state.attachTargetWeddingId) {
+      const firstEditable = state.weddings.find((w) => !isWeddingLockedForEdit(w.lifecycleState));
+      if (firstEditable) state.attachTargetWeddingId = firstEditable.id;
+    }
+    showToast("ok", `Đã nhận diện mẫu ${res.entry.name}`);
+    render();
+  });
+
+  document.getElementById("btn-create-with-tpl")?.addEventListener("click", () => {
+    if (!state.resolvedTemplate) return;
+    state.createForm = {
+      ...emptyCreateForm(),
+      templateId: state.resolvedTemplate.id,
+      templateVersion: state.resolvedTemplate.version,
+    };
+    state.createError = null;
+    state.showCreateModal = true;
+    render();
+  });
+
+  const attachSel = document.getElementById("tpl-attach-wedding-select") as HTMLSelectElement | null;
+  attachSel?.addEventListener("change", () => {
+    state.attachTargetWeddingId = attachSel.value;
+  });
+
+  document.getElementById("btn-attach-tpl-wedding")?.addEventListener("click", async () => {
+    const resolved = state.resolvedTemplate;
+    const targetId =
+      (document.getElementById("tpl-attach-wedding-select") as HTMLSelectElement | null)?.value ||
+      state.attachTargetWeddingId;
+    if (!resolved || !targetId || state.attachingTemplate) return;
+    const reqSessionGen = sessionStore.getGeneration();
+    state.attachingTemplate = true;
+    render();
+    try {
+      await adminApi.patchWedding(
+        targetId,
+        { templateId: resolved.id, templateVersion: resolved.version },
+        { expectedSessionGen: reqSessionGen },
+      );
+      if (reqSessionGen !== sessionStore.getGeneration()) return;
+      state.attachingTemplate = false;
+      showToast("ok", `Đã gắn mẫu ${resolved.name} vào thiệp!`);
+      await openWeddingDetail(targetId, "appearance");
+    } catch (err) {
+      if (reqSessionGen !== sessionStore.getGeneration()) return;
+      state.attachingTemplate = false;
+      showToast("err", formatApiErrorVi(err));
+      render();
+    }
+  });
+
   document.getElementById("btn-nav-users")?.addEventListener("click", openUsersView);
   document.getElementById("btn-mobile-users")?.addEventListener("click", openUsersView);
 
@@ -2294,6 +2542,9 @@ function bindAppEvents(): void {
     const story = (document.getElementById("cw-story") as HTMLTextAreaElement).value.trim();
     const timezone = (document.getElementById("cw-timezone") as HTMLInputElement).value.trim();
     const templateId = (document.getElementById("cw-template") as HTMLInputElement)?.value.trim() || "ivory";
+    const templateVersion =
+      (document.getElementById("cw-template-version") as HTMLInputElement)?.value.trim() ||
+      defaultVersionForTemplateId(templateId);
     const retentionDaysStr = (document.getElementById("cw-retention") as HTMLInputElement).value.trim();
     const retentionDays = Number(retentionDaysStr) || 365;
 
@@ -2308,6 +2559,7 @@ function bindAppEvents(): void {
       story,
       timezone,
       templateId,
+      templateVersion,
       retentionDays: retentionDaysStr || "365",
     };
 
@@ -2322,7 +2574,7 @@ function bindAppEvents(): void {
         groomName,
         timezone,
         templateId,
-        templateVersion: "1",
+        templateVersion,
         theme: { accent: "#9F2B48", background: "#FAF6F1" },
         draftContent: {
           ...(brideParents ? { brideParents } : {}),
@@ -2468,7 +2720,9 @@ function bindAppEvents(): void {
   apTemplate?.addEventListener("change", () => {
     if (!state.editDraft) return;
     state.editDraft.templateId = apTemplate.value;
+    state.editDraft.templateVersion = defaultVersionForTemplateId(apTemplate.value);
     markDirty();
+    render();
   });
   const apGuestbook = document.getElementById("ap-guestbook") as HTMLInputElement | null;
   apGuestbook?.addEventListener("change", () => {

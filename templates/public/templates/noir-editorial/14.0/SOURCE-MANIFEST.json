@@ -1,0 +1,118 @@
+{
+  "source_commit": "bc033b7f2a994cdc905132057827e8f700ccefe8",
+  "version": "14.0",
+  "files": {
+    "album-carousel-v7.js": {
+      "bytes": 4333,
+      "sha256": "61bd405cb8e35ea62090d0293d79c697f7ddd6535e57b300c46244ec8ae3e28e"
+    },
+    "assets/wb05-reference/couple-arch-reconstructed-1080.webp": {
+      "bytes": 271214,
+      "sha256": "e12fb0496d4caaa302b465baeced3cb5e5d09611633608c64ded06776ea2a34c"
+    },
+    "assets/wb05-reference/couple-arch-reconstructed-1440.webp": {
+      "bytes": 376694,
+      "sha256": "26e59679e138abef7411289c52c145fa2bff6aa61eefff8c582eeef6601585ee"
+    },
+    "assets/wb05-reference/couple-arch-reconstructed-2880.webp": {
+      "bytes": 808338,
+      "sha256": "5f09d2857a6b702bdc86b2b3605094edd68aa6aac9e6239a5162eb2849daa915"
+    },
+    "assets/wb05-reference/couple-arch-reconstructed-720.webp": {
+      "bytes": 158990,
+      "sha256": "9c5bd4a5d7ebaacb31d3dd24471ed38d51cb66521e29e5bf72fc9464ff030ca7"
+    },
+    "assets/wb05-reference/couple-close-arch-1080.webp": {
+      "bytes": 158564,
+      "sha256": "a9145afa6ed494f1e917e604cf4f715470d3259667d1fc3219c344dec55fcc03"
+    },
+    "assets/wb05-reference/couple-close-arch-1440.webp": {
+      "bytes": 214090,
+      "sha256": "eeb509891f823b1a6dbe9e0e22273bd68ec50d3a4e65733af22942bb83bffa1a"
+    },
+    "assets/wb05-reference/couple-close-arch-720.webp": {
+      "bytes": 102516,
+      "sha256": "4633c5d702a910a0b5fc5d4f6e00491963518bdc2b01d6fb8397117466b255f0"
+    },
+    "assets/wb05-reference/couple-close-main-1080.webp": {
+      "bytes": 132226,
+      "sha256": "7ca40fefe294c92a9c80c17e234e42f3568e1cacf25ef627e264238df09d8b96"
+    },
+    "assets/wb05-reference/couple-close-main-1440.webp": {
+      "bytes": 190424,
+      "sha256": "0b785bcbfd2688f8c38f92c251657963aec41d06570f302e0b5c1b5b684a6806"
+    },
+    "assets/wb05-reference/couple-close-main-720.webp": {
+      "bytes": 78556,
+      "sha256": "6b4438373317e6e4924435e80b9d3b4346235a317c935d0c362d05704a378de2"
+    },
+    "assets/wb05-reference/couple-main-reconstructed-1080.webp": {
+      "bytes": 195354,
+      "sha256": "8b0b7123a515ed98fff6c789cd779681db1ef3f3b2f4519a3949731da3e50d80"
+    },
+    "assets/wb05-reference/couple-main-reconstructed-1440.webp": {
+      "bytes": 276346,
+      "sha256": "885662ef450b498a7bb98ab6465595182cbdaeceb00e5a1084a829ffdffbd52c"
+    },
+    "assets/wb05-reference/couple-main-reconstructed-2880.webp": {
+      "bytes": 624824,
+      "sha256": "a600103154c92cf75634c704a53f09a21e19a311e372ee6adf25fdf09113306b"
+    },
+    "assets/wb05-reference/couple-main-reconstructed-720.webp": {
+      "bytes": 115320,
+      "sha256": "408aa26ad550daf5eefb849227515f2f4398873857c5bb52e7baa7b38874a7b3"
+    },
+    "assets/wb05-reference/dress-detail-reconstructed-1080.webp": {
+      "bytes": 146170,
+      "sha256": "54256265e310909912972e02de7aa12ec2b9d6bd0817ff303451e6f005bd4fac"
+    },
+    "assets/wb05-reference/dress-detail-reconstructed-1440.webp": {
+      "bytes": 206908,
+      "sha256": "0c6439c3d11cce363381fecea8edf592aca8d68b92600026701a32ec64fa72c6"
+    },
+    "assets/wb05-reference/dress-detail-reconstructed-720.webp": {
+      "bytes": 91602,
+      "sha256": "29889dba3a91c3846b0ca4db0f99e95e786c10bdfecd5e82546a6427184b6ab7"
+    },
+    "assets/wb05-reference/suit-detail-reconstructed-1080.webp": {
+      "bytes": 134086,
+      "sha256": "40d3f7dd3114af8e87b6e68e5f26ddb89b5a82db9faa03ce6bf01554164784f2"
+    },
+    "assets/wb05-reference/suit-detail-reconstructed-1440.webp": {
+      "bytes": 186110,
+      "sha256": "62fa2b6d1be2232928cacb5a95255a43bf7e21e636440e85d46229929409e046"
+    },
+    "assets/wb05-reference/suit-detail-reconstructed-720.webp": {
+      "bytes": 82442,
+      "sha256": "fedbe02be51863abf5989e28611cf059c25ac1800812b7cd1bcc85ccad192eb7"
+    },
+    "assets/wb05-reference/user-floral-alpha-mask.png": {
+      "bytes": 76901,
+      "sha256": "f319b972af127f44b0eb9d1bd6f890b9cf205fdc6205fb76b23c670d315b1716"
+    },
+    "assets/wb05-reference/user-floral-original.jpeg": {
+      "bytes": 214275,
+      "sha256": "7fd3af36de7d8840fa3857dd7304814f40cc16a3c593659c64cf3936d528a874"
+    },
+    "assets/wb05-reference/venue-reconstructed-1920.webp": {
+      "bytes": 316902,
+      "sha256": "e1d1fec137722d6e0c75681839def0786834c9bb7ae1da54fd618d90083f5638"
+    },
+    "assets/wb05-reference/venue-reconstructed-3840.webp": {
+      "bytes": 768000,
+      "sha256": "7b780a8a883dbf019ee88b0797d29b4b959443d1a80857515c67e7b6d1b3a8cb"
+    },
+    "assets/wb05-reference/venue-reconstructed-960.webp": {
+      "bytes": 95650,
+      "sha256": "1527736e80a055e7643bbfe54a0552866159b45beaecc85aff1b41a02a7b4a38"
+    },
+    "index.html": {
+      "bytes": 225513,
+      "sha256": "716fd4758f565f2c904cc274d6ac8feb354d35e6603d9849a48b9a41f2bb79dc"
+    },
+    "motion-v13.js": {
+      "bytes": 9957,
+      "sha256": "6fd9971ca8d271734d6556defb7f889c1c401100e7a1e1a8abc46087852391dd"
+    }
+  }
+}
