@@ -353,6 +353,30 @@ async function main() {
     assert(!g1Check.hasRsvpForm, "WB-05 V14 must NOT include RSVP/wishes form");
     assert(!g1Check.hasDemoCoupleImg, "Guest invite with 0 images must NEVER render demo couple/dress/suit/venue photos!");
     assert(g1Check.hasNeutralHeroPlaceholder && g1Check.archHidden && g1Check.albumHidden, `Expected neutral hero placeholder & hidden arch/album for 0 images: ${JSON.stringify(g1Check)}`);
+
+    // T0 R2 P1: click scroll-arrow (↓) -> MUST stay on exact /i/<token> URL, keep guest data, scroll to #names, no <base> tag!
+    const pathBeforeScroll = await cdp.eval(`window.location.pathname`);
+    await cdp.eval(`document.querySelector("a.scroll-arrow").click()`);
+    await sleep(600);
+    const scrollCheck = await cdp.eval(`(() => {
+      const namesRect = document.getElementById("names")?.getBoundingClientRect();
+      return {
+        pathname: window.location.pathname,
+        hasBaseTag: Boolean(document.querySelector("base")),
+        hasPhotoIconSymbol: Boolean(document.getElementById("photo-icon")),
+        stillHasCouple: document.body.innerText.includes("QUỐC BẢO"),
+        namesTop: namesRect ? Math.round(namesRect.top) : 9999,
+        innerHeight: window.innerHeight,
+      };
+    })()`);
+    assert(scrollCheck.pathname === pathBeforeScroll, `Scroll arrow navigated away from guest URL: ${scrollCheck.pathname} !== ${pathBeforeScroll}`);
+    assert(!scrollCheck.hasBaseTag, "Guest page must NOT contain <base> tag");
+    assert(scrollCheck.hasPhotoIconSymbol && scrollCheck.stillHasCouple, `Missing SVG symbol or guest data after scroll: ${JSON.stringify(scrollCheck)}`);
+    assert(scrollCheck.namesTop < scrollCheck.innerHeight, `Expected #names to scroll into view, top=${scrollCheck.namesTop}`);
+    console.log(`[PASS] T0 R2 P1 scroll-arrow stayed on ${scrollCheck.pathname}, #names scrolled into view (top=${scrollCheck.namesTop}px), 0 <base> tag`);
+    await cdp.eval(`window.scrollTo({ top: 0, behavior: "instant" })`);
+    await sleep(150);
+
     await cdp.screenshot("03-wb05-guest1-390.png");
     console.log("[PASS] Guest 1 WB-05 verified on 360/390/430px (Event A only, 0 demo photos, neutral hero placeholder, hidden arch/album, Maps directions, no RSVP)");
 
@@ -446,6 +470,35 @@ async function main() {
     })`);
     assert(ivoryCheck.hasUnsupportedMsg && !ivoryCheck.mountedV14, `ivory/1 MUST be blocked without mounting V14: ${JSON.stringify(ivoryCheck)}`);
     console.log("[PASS] T0 R1 P0 live test: ivory/1 blocked cleanly without loading WB-05 V14");
+
+    // G. T0 R2 P1 Admin live check: normal "+ Tạo thiệp" defaults to WB-05 V14, and old ivory/1 wedding disables Publish!
+    await cdp.setViewport(1366, 768, false);
+    await cdp.send("Page.navigate", { url: ADMIN_URL });
+    await cdp.waitFor(`Boolean(document.getElementById("login-form"))`, 15000);
+    await cdp.eval(`(() => {
+      document.getElementById("login-email").value = ${JSON.stringify(cfg.PREVIEW_ADMIN_B_EMAIL)};
+      document.getElementById("login-password").value = ${JSON.stringify(cfg.PREVIEW_ADMIN_B_PASSWORD)};
+      document.getElementById("login-form").requestSubmit();
+    })()`);
+    await cdp.waitFor(`Boolean(document.getElementById("btn-open-create")) && document.querySelectorAll("[data-open-wedding]").length >= 1`, 20000);
+    await cdp.eval(`document.getElementById("btn-open-create").click()`);
+    await cdp.waitFor(`Boolean(document.getElementById("create-wedding-form"))`, 10000);
+    const defaultCreateTpl = await cdp.eval(`({
+      id: document.getElementById("cw-template")?.value,
+      ver: document.getElementById("cw-template-version")?.value,
+    })`);
+    assert(defaultCreateTpl.id === "noir-editorial" && defaultCreateTpl.ver === "14.0", `Normal Create button must default to WB-05 V14, got ${JSON.stringify(defaultCreateTpl)}`);
+    await cdp.eval(`document.getElementById("btn-close-create").click()`);
+
+    // Open old ivory/1 wedding in Admin -> verify Publish is disabled & warning banner shown without mutating snapshot
+    await cdp.eval(`document.querySelector('[data-open-wedding="' + ${JSON.stringify(ivoryWed.wedding.id)} + '"]').click()`);
+    await cdp.waitFor(`Boolean(document.getElementById("btn-publish-wedding"))`, 15000);
+    const ivoryAdminCheck = await cdp.eval(`({
+      publishDisabled: document.getElementById("btn-publish-wedding")?.disabled === true,
+      hasWarnBanner: document.body.innerText.includes("chưa có trình hiển thị khách mời"),
+    })`);
+    assert(ivoryAdminCheck.publishDisabled && ivoryAdminCheck.hasWarnBanner, `Old ivory/1 wedding must disable Publish & show warning: ${JSON.stringify(ivoryAdminCheck)}`);
+    console.log("[PASS] T0 R2 P1 Admin live test: default Create = noir-editorial@14.0; old ivory/1 wedding blocks Publish with warning");
 
     // Logout synthetic API session
     await apiJson("POST", "/api/v1/admin/auth/logout", undefined, token);

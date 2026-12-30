@@ -374,6 +374,13 @@
         body: JSON.stringify({ token: rawToken }),
       }).catch(() => {});
     });
+
+    // Keep internal scroll arrow strictly on /i/<token> (prevent any navigation away from guest URL)
+    const scrollArrow = document.querySelector("a.scroll-arrow");
+    scrollArrow?.addEventListener("click", (e) => {
+      e.preventDefault();
+      document.getElementById("names")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
   }
 
   globalScope.hydrateWb05Invitation = hydrateWb05Invitation;

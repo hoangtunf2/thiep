@@ -6,6 +6,7 @@ export interface RegisteredTemplateEntry {
   description: string;
   canonicalPreviewUrl: string;
   allowedAliases: string[];
+  hasGuestRenderer: boolean;
   capabilities: {
     rsvp: boolean;
     wishes: boolean;
@@ -14,6 +15,8 @@ export interface RegisteredTemplateEntry {
 }
 
 export const TEMPLATES_PREVIEW_ORIGIN = "https://wedding-templates-preview.wedding-core.workers.dev";
+export const DEFAULT_TEMPLATE_ID = "noir-editorial";
+export const DEFAULT_TEMPLATE_VERSION = "14.0";
 
 /**
  * Official allowlisted Template Library for Wedding Admin V1 + T0.
@@ -38,6 +41,7 @@ export const REGISTERED_TEMPLATES: readonly RegisteredTemplateEntry[] = [
       "noir-editorial/14.0",
       "noir-editorial-v14",
     ],
+    hasGuestRenderer: true,
     capabilities: { rsvp: false, wishes: false },
     sourceCommit: "bc033b7f2a994cdc905132057827e8f700ccefe8",
   },
@@ -46,9 +50,10 @@ export const REGISTERED_TEMPLATES: readonly RegisteredTemplateEntry[] = [
     version: "1",
     code: "PRESET-IVORY",
     name: "Ngà cổ điển (Ivory)",
-    description: "Mẫu cơ bản mặc định (chưa có bản dựng khách mời T0 riêng).",
+    description: "Mẫu cơ bản mặc định (chưa có trình hiển thị khách mời).",
     canonicalPreviewUrl: "",
     allowedAliases: ["ivory", "ivory@1"],
+    hasGuestRenderer: false,
     capabilities: { rsvp: true, wishes: true },
   },
   {
@@ -56,9 +61,10 @@ export const REGISTERED_TEMPLATES: readonly RegisteredTemplateEntry[] = [
     version: "1",
     code: "PRESET-MINIMAL",
     name: "Tối giản hiện đại (Minimal)",
-    description: "Mẫu cơ bản mặc định (chưa có bản dựng khách mời T0 riêng).",
+    description: "Mẫu cơ bản mặc định (chưa có trình hiển thị khách mời).",
     canonicalPreviewUrl: "",
     allowedAliases: ["minimal", "minimal@1"],
+    hasGuestRenderer: false,
     capabilities: { rsvp: true, wishes: true },
   },
   {
@@ -66,9 +72,10 @@ export const REGISTERED_TEMPLATES: readonly RegisteredTemplateEntry[] = [
     version: "1",
     code: "PRESET-FLORAL",
     name: "Hoa lãng mạn (Floral)",
-    description: "Mẫu cơ bản mặc định (chưa có bản dựng khách mời T0 riêng).",
+    description: "Mẫu cơ bản mặc định (chưa có trình hiển thị khách mời).",
     canonicalPreviewUrl: "",
     allowedAliases: ["floral", "floral@1"],
+    hasGuestRenderer: false,
     capabilities: { rsvp: true, wishes: true },
   },
 ];
@@ -92,9 +99,15 @@ export function resolveRegisteredTemplateInput(
 
   const lower = trimmed.toLowerCase();
 
-  // 1. Direct alias match (e.g. "WB-05", "noir-editorial", "noir-editorial@14.0")
+  // 1. Direct alias match (ONLY templates with an active guest renderer are accepted!)
   for (const entry of catalog) {
     if (entry.allowedAliases.some((a) => a.toLowerCase() === lower)) {
+      if (!entry.hasGuestRenderer) {
+        return {
+          ok: false,
+          reason: `Mẫu "${entry.name}" chưa có trình hiển thị khách mời nên chưa thể tạo hoặc gắn. Hãy dùng mẫu đã sẵn sàng (WB-05 · Noir Editorial V14).`,
+        };
+      }
       return { ok: true, entry, matchedBy: "alias" };
     }
   }
@@ -131,6 +144,12 @@ export function resolveRegisteredTemplateInput(
     if (!entry.canonicalPreviewUrl) continue;
     const canonPath = new URL(entry.canonicalPreviewUrl).pathname.replace(/\/+$/, "").toLowerCase();
     if (normalizedPath === canonPath || normalizedPath === `${canonPath}/index.html`) {
+      if (!entry.hasGuestRenderer) {
+        return {
+          ok: false,
+          reason: `Mẫu "${entry.name}" chưa có trình hiển thị khách mời.`,
+        };
+      }
       return { ok: true, entry, matchedBy: "preview_url" };
     }
   }
@@ -159,6 +178,20 @@ export function resolvePublishedTemplateSnapshot(
 export function defaultVersionForTemplateId(templateId: string): string {
   const found = REGISTERED_TEMPLATES.find((e) => e.id === templateId);
   return found?.version ?? "1";
+}
+
+/**
+ * Checks whether a `(templateId, templateVersion)` pair has a live guest renderer.
+ * Used by Admin to block publishing weddings whose template/version has no renderer yet
+ * without mutating existing wedding snapshots automatically.
+ */
+export function hasGuestRendererForTemplate(
+  templateId: string,
+  templateVersion: string,
+  catalog: readonly RegisteredTemplateEntry[] = REGISTERED_TEMPLATES,
+): boolean {
+  const entry = resolvePublishedTemplateSnapshot(templateId, templateVersion, catalog);
+  return Boolean(entry?.hasGuestRenderer);
 }
 
 /**

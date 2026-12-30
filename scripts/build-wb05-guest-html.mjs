@@ -21,10 +21,6 @@ if (headEndIdx === -1) throw new Error("Could not locate </head> in WB-05 index.
 const originalHead = srcHtml
   .slice(0, headEndIdx)
   .replace(
-    "<head>",
-    `<head>\n<base href="/templates/noir-editorial/14.0/">`,
-  )
-  .replace(
     /<title>[^<]*<\/title>/,
     "<title>Thiệp Mời Cưới</title>",
   );

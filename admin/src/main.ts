@@ -28,8 +28,11 @@ import {
   vnDatetimeLocalToIso,
 } from "./format";
 import {
+  DEFAULT_TEMPLATE_ID,
+  DEFAULT_TEMPLATE_VERSION,
   REGISTERED_TEMPLATES,
   defaultVersionForTemplateId,
+  hasGuestRendererForTemplate,
   resolveRegisteredTemplateInput,
   validateTemplateLinkAction,
   type RegisteredTemplateEntry,
@@ -186,8 +189,8 @@ function emptyCreateForm(): CreateWeddingFormDraft {
     groomParents: "",
     story: "",
     timezone: "Asia/Ho_Chi_Minh",
-    templateId: "ivory",
-    templateVersion: "1",
+    templateId: DEFAULT_TEMPLATE_ID,
+    templateVersion: DEFAULT_TEMPLATE_VERSION,
     retentionDays: "365",
   };
 }
@@ -1327,12 +1330,19 @@ function renderAppearanceTab(locked: boolean, canWrite: boolean): string {
           <div class="field">
             <label for="ap-template">Phong cách mẫu thiệp</label>
             <select id="ap-template" class="select" ${dis}>
-              <option value="noir-editorial" ${d.templateId === "noir-editorial" ? "selected" : ""}>WB-05 · Noir Editorial (V14)</option>
-              <option value="ivory" ${d.templateId === "ivory" ? "selected" : ""}>Ngà cổ điển (Ivory)</option>
-              <option value="minimal" ${d.templateId === "minimal" ? "selected" : ""}>Tối giản hiện đại</option>
-              <option value="floral" ${d.templateId === "floral" ? "selected" : ""}>Hoa lãng mạn</option>
+              <option value="noir-editorial" ${d.templateId === "noir-editorial" ? "selected" : ""}>WB-05 · Noir Editorial (V14) — Sẵn sàng</option>
+              <option value="ivory" ${d.templateId === "ivory" ? "selected" : ""} disabled>Ngà cổ điển (Ivory) — Chưa hỗ trợ hiển thị khách</option>
+              <option value="minimal" ${d.templateId === "minimal" ? "selected" : ""} disabled>Tối giản hiện đại — Chưa hỗ trợ hiển thị khách</option>
+              <option value="floral" ${d.templateId === "floral" ? "selected" : ""} disabled>Hoa lãng mạn — Chưa hỗ trợ hiển thị khách</option>
             </select>
-            <div class="muted" style="margin-top:4px">Phiên bản cố định khi phát hành: <strong>${esc(d.templateVersion)}</strong></div>
+            <div class="muted" style="margin-top:4px">
+              Phiên bản cố định khi phát hành: <strong>${esc(d.templateVersion)}</strong>
+              ${
+                !hasGuestRendererForTemplate(d.templateId, d.templateVersion)
+                  ? ` · <span style="color:var(--danger)">Mẫu hiện tại chưa có trình hiển thị khách — hãy chuyển sang WB-05 (V14) trước khi phát hành.</span>`
+                  : ""
+              }
+            </div>
           </div>
           <div class="field">
             <label for="ap-accent">Màu chủ đạo</label>
@@ -2004,6 +2014,9 @@ function renderDetailView(): string {
   const canWrite = state.user?.role !== "couple_viewer";
   const busy = state.savingDraft || state.publishingWedding;
   const dis = locked || !canWrite ? "disabled" : "";
+  const effectiveTplId = state.editDraft.templateId;
+  const effectiveTplVer = state.editDraft.templateVersion;
+  const templateReadyForPublish = hasGuestRendererForTemplate(effectiveTplId, effectiveTplVer);
 
   return `
     <div class="detail-header">
@@ -2020,11 +2033,18 @@ function renderDetailView(): string {
           ${state.savingDraft ? "Đang lưu..." : "Lưu nháp"}
         </button>
         <button class="btn" id="btn-preview-dto" ${busy ? "disabled" : ""}>${icons.eye()} <span>Xem trước dữ liệu</span></button>
-        <button class="btn btn-primary" id="btn-publish-wedding" ${dis || busy ? "disabled" : ""}>
+        <button class="btn btn-primary" id="btn-publish-wedding" ${dis || busy || !templateReadyForPublish ? "disabled" : ""} title="${!templateReadyForPublish ? "Mẫu thiệp hiện tại chưa có trình hiển thị khách mời" : ""}">
           ${icons.send()} <span>${state.publishingWedding ? "Đang phát hành..." : w.firstPublishedAt ? "Cập nhật phát hành" : "Phát hành"}</span>
         </button>
       </div>
     </div>
+    ${
+      !locked && !templateReadyForPublish
+        ? `<div class="banner banner-warn">
+            Thiệp đang gắn mẫu <strong>${esc(effectiveTplId)} (v${esc(effectiveTplVer)})</strong> chưa có trình hiển thị khách mời. Snapshot cũ được giữ nguyên; hãy chọn <strong>WB-05 · Noir Editorial (V14)</strong> trong tab <strong>Giao diện</strong> (hoặc mục <strong>Liên kết mẫu thiệp</strong>) trước khi phát hành.
+          </div>`
+        : ""
+    }
     ${
       locked
         ? `<div class="banner banner-danger">
@@ -2568,10 +2588,15 @@ function bindAppEvents(): void {
     const groomParents = (document.getElementById("cw-groom-parents") as HTMLInputElement).value.trim();
     const story = (document.getElementById("cw-story") as HTMLTextAreaElement).value.trim();
     const timezone = (document.getElementById("cw-timezone") as HTMLInputElement).value.trim();
-    const templateId = (document.getElementById("cw-template") as HTMLInputElement)?.value.trim() || "ivory";
+    const templateId = (document.getElementById("cw-template") as HTMLInputElement)?.value.trim() || DEFAULT_TEMPLATE_ID;
     const templateVersion =
       (document.getElementById("cw-template-version") as HTMLInputElement)?.value.trim() ||
       defaultVersionForTemplateId(templateId);
+    if (!hasGuestRendererForTemplate(templateId, templateVersion)) {
+      state.createError = `Mẫu ${templateId} (v${templateVersion}) chưa có trình hiển thị khách mời. Hãy chọn WB-05 · Noir Editorial (V14).`;
+      render();
+      return;
+    }
     const retentionDaysStr = (document.getElementById("cw-retention") as HTMLInputElement).value.trim();
     const retentionDays = Number(retentionDaysStr) || 365;
 
@@ -2661,6 +2686,16 @@ function bindAppEvents(): void {
 
   document.getElementById("btn-publish-wedding")?.addEventListener("click", async () => {
     if (!wid || state.publishingWedding || state.savingDraft) return;
+    if (
+      state.editDraft &&
+      !hasGuestRendererForTemplate(state.editDraft.templateId, state.editDraft.templateVersion)
+    ) {
+      showToast(
+        "err",
+        "Mẫu thiệp hiện tại chưa có trình hiển thị khách mời. Hãy chọn WB-05 · Noir Editorial (V14) trước khi phát hành.",
+      );
+      return;
+    }
     // Capture session + wedding context BEFORE any await (Dot UI Polish P0 fix)
     const startSessionGen = sessionStore.getGeneration();
     const targetWid = wid;

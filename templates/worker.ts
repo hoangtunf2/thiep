@@ -70,6 +70,10 @@ export default {
     }
 
     const ct = assetRes.headers.get("Content-Type") || "";
-    return applySecurityHeaders(assetRes, ct.includes("text/html"));
+    const isDynamicJs =
+      pathname.endsWith("/guest-bootstrap.js") ||
+      pathname.endsWith("/renderer-registry.js") ||
+      pathname.endsWith("/wb05-live-resolver.js");
+    return applySecurityHeaders(assetRes, ct.includes("text/html") || isDynamicJs);
   },
 };

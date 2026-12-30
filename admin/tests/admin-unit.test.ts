@@ -26,8 +26,11 @@ import {
   vnDatetimeLocalToIso,
 } from "../src/format";
 import {
+  DEFAULT_TEMPLATE_ID,
+  DEFAULT_TEMPLATE_VERSION,
   REGISTERED_TEMPLATES,
   TEMPLATES_PREVIEW_ORIGIN,
+  hasGuestRendererForTemplate,
   resolvePublishedTemplateSnapshot,
   resolveRegisteredTemplateInput,
   validateTemplateLinkAction,
@@ -975,5 +978,26 @@ describe("Wedding Admin V1 — Round 1 Review Regressions (P0 & P1)", () => {
     }
 
     fetchSpy.mockRestore();
+  });
+
+  it("T0 R2 P1: defaults to WB-05 V14, blocks ivory/minimal/floral without guest renderer, and guest-bootstrap never injects <base href>", () => {
+    expect(DEFAULT_TEMPLATE_ID).toBe("noir-editorial");
+    expect(DEFAULT_TEMPLATE_VERSION).toBe("14.0");
+
+    // Templates without guest renderer MUST be blocked in link/alias validation & publish check
+    expect(validateTemplateLinkAction("ivory").ok).toBe(false);
+    expect(validateTemplateLinkAction("minimal").ok).toBe(false);
+    expect(validateTemplateLinkAction("floral").ok).toBe(false);
+    expect(hasGuestRendererForTemplate("ivory", "1")).toBe(false);
+    expect(hasGuestRendererForTemplate("noir-editorial", "14.0")).toBe(true);
+    expect(hasGuestRendererForTemplate("noir-editorial", "15.0")).toBe(false);
+
+    // guest-bootstrap.js and guest.html must NEVER inject <base href> (protects #names anchor & SVG <use>)
+    const bootstrapCode = fs.readFileSync(
+      path.resolve(process.cwd(), "../templates/public/guest-bootstrap.js"),
+      "utf8",
+    );
+    expect(bootstrapCode).not.toContain('createElement("base")');
+    expect(bootstrapCode).not.toContain("createElement('base')");
   });
 });

@@ -52,17 +52,15 @@
     const htmlText = await htmlRes.text();
     const doc = new DOMParser().parseFromString(htmlText, "text/html");
 
-    // Set <base> so template-relative CSS assets (e.g. ./assets/wb05-reference/user-floral-alpha-mask.png) resolve cleanly
-    let baseEl = document.querySelector("base");
-    if (!baseEl) {
-      baseEl = document.createElement("base");
-      document.head.prepend(baseEl);
-    }
-    baseEl.setAttribute("href", renderer.baseHref);
-
-    // Adopt template styles & embedded OFL fonts
+    // Rewrite template-relative ./assets/ URLs to absolute paths instead of injecting <base href>
+    // so internal anchors (#names) and inline SVG <use href="#photo-icon"> stay on /i/<token>!
+    const assetPrefix = `${renderer.baseHref}assets/`;
     doc.head.querySelectorAll("style").forEach((styleNode) => {
-      document.head.appendChild(document.importNode(styleNode, true));
+      const cloned = document.importNode(styleNode, true);
+      if (cloned.textContent) {
+        cloned.textContent = cloned.textContent.replaceAll("./assets/", assetPrefix);
+      }
+      document.head.appendChild(cloned);
     });
 
     // Mount template SVG defs + <main class="sheet"> into #template-mount
@@ -76,6 +74,10 @@
       showState("Không thể hiển thị thiệp", "Cấu trúc mẫu thiệp không hợp lệ.", false);
       return;
     }
+    sheet.querySelectorAll("img[src^='./assets/']").forEach((imgEl) => {
+      const rawSrc = imgEl.getAttribute("src");
+      if (rawSrc) imgEl.setAttribute("src", rawSrc.replace("./assets/", assetPrefix));
+    });
     mount.appendChild(document.importNode(sheet, true));
 
     // Load template-specific hydrator, hydrate with already-resolved DTO (no duplicate /resolve call),
